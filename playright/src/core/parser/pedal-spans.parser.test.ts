@@ -4,14 +4,18 @@ import { parseMusicXmlToScript } from './index.ts';
 import type { ParseMusicXmlResult, PedalSpan } from '../../types/index.ts';
 import {
   DANGLING_PEDAL_START_MUSICXML,
+  MULTIPLE_STRAY_PEDAL_STOPS_MUSICXML,
   PEDAL_ACROSS_REPEAT_MUSICXML,
   PEDAL_CHANGE_MUSICXML,
   PEDAL_CONFLICTING_PARTS_MUSICXML,
   PEDAL_DISCONTINUE_RESUME_MUSICXML,
+  PEDAL_DOUBLED_MARKS_MUSICXML,
   PEDAL_DUPLICATED_PARTS_MUSICXML,
   PEDAL_OFFSET_MUSICXML,
   PEDAL_SECOND_PART_ONLY_MUSICXML,
+  PEDAL_STAFFLESS_JOINS_STAFF_ONE_MUSICXML,
   PEDAL_START_BEFORE_STOP_SAME_ONSET_MUSICXML,
+  PEDAL_TWO_STAFF_LINES_MUSICXML,
   STRAY_PEDAL_STOP_MUSICXML,
 } from './__fixtures__/pedal.musicxml.ts';
 
@@ -76,6 +80,8 @@ const REAL_FIXTURES: Array<{
   expectedSpanCount: number;
   /** Spans that abut the previous one (a pedal change), pinned the same way. */
   expectedChangeCount: number;
+  /** Pedal warnings for genuine defects in the engraving; none when omitted. */
+  expectedPedalWarnings?: string[];
 }> = [
   { name: 'chase-setsuna-yuki', load: () => loadXml('chase-setsuna-yuki.musicxml'), expectedSpanCount: 22, expectedChangeCount: 21 },
   { name: 'clair-de-lune', load: () => loadMxl('clair-de-lune-debussy.mxl'), expectedSpanCount: 118, expectedChangeCount: 116 },
@@ -88,6 +94,17 @@ const REAL_FIXTURES: Array<{
   { name: 'fanfare', load: () => loadXml('playright-fanfare.musicxml'), expectedSpanCount: 0, expectedChangeCount: 0 },
   { name: 'river-flows', load: () => loadMxl('river-flows-in-you.mxl'), expectedSpanCount: 0, expectedChangeCount: 0 },
   { name: 'unwelcome-school', load: () => loadMxl('unwelcome-school.mxl'), expectedSpanCount: 0, expectedChangeCount: 0 },
+  {
+    // Concurrent pedal lines under both staves (465 marks). m180 really does
+    // lift staff 1 with nothing down on that staff.
+    name: 'love-live',
+    load: () => loadMxl('love-live-sunshine-water-blue-new-world-misc-cartoons.mxl'),
+    expectedSpanCount: 231,
+    expectedChangeCount: 230,
+    expectedPedalWarnings: [
+      'A pedal release at onset 8640 (measure 180) has no pedal down before it; ignored.',
+    ],
+  },
 ];
 
 const SYNTHETIC_FIXTURES: Array<{ name: string; xml: string }> = [
@@ -101,6 +118,10 @@ const SYNTHETIC_FIXTURES: Array<{ name: string; xml: string }> = [
   { name: 'conflicting-parts', xml: PEDAL_CONFLICTING_PARTS_MUSICXML },
   { name: 'duplicated-parts', xml: PEDAL_DUPLICATED_PARTS_MUSICXML },
   { name: 'across-repeat', xml: PEDAL_ACROSS_REPEAT_MUSICXML },
+  { name: 'two-staff-lines', xml: PEDAL_TWO_STAFF_LINES_MUSICXML },
+  { name: 'staffless-joins-staff-one', xml: PEDAL_STAFFLESS_JOINS_STAFF_ONE_MUSICXML },
+  { name: 'doubled-marks', xml: PEDAL_DOUBLED_MARKS_MUSICXML },
+  { name: 'multiple-stray-stops', xml: MULTIPLE_STRAY_PEDAL_STOPS_MUSICXML },
 ];
 
 describe('pedal span detection', () => {
@@ -130,6 +151,32 @@ describe('pedal span detection', () => {
     expect(pedalWarnings(result)).toEqual([
       'A pedal release at onset 1 (measure 1) has no pedal down before it; ignored.',
     ]);
+  });
+
+  it('reports several unmatched releases as one counted warning', () => {
+    const result = parseMusicXmlToScript(MULTIPLE_STRAY_PEDAL_STOPS_MUSICXML);
+    expect(spansOf(result)).toEqual([[3, 4]]);
+    expect(pedalWarnings(result)).toEqual([
+      '2 pedal releases have no pedal down before them (first at measure 1); ignored.',
+    ]);
+  });
+
+  it('folds a mark engraved twice on one line into one mark', () => {
+    const result = parseMusicXmlToScript(PEDAL_DOUBLED_MARKS_MUSICXML);
+    expect(spansOf(result)).toEqual([[0, 4]]);
+    expect(pedalWarnings(result)).toEqual([]);
+  });
+
+  it('pairs concurrent per-staff pedal lines independently and unions them silently', () => {
+    const result = parseMusicXmlToScript(PEDAL_TWO_STAFF_LINES_MUSICXML);
+    expect(spansOf(result)).toEqual([[0, 4], [4, 8], [8, 12], [16, 20]]);
+    expect(pedalWarnings(result)).toEqual([]);
+  });
+
+  it('keys a staff-less pedal direction as staff 1', () => {
+    const result = parseMusicXmlToScript(PEDAL_STAFFLESS_JOINS_STAFF_ONE_MUSICXML);
+    expect(spansOf(result)).toEqual([[0, 4]]);
+    expect(pedalWarnings(result)).toEqual([]);
   });
 
   it('treats discontinue as a lift, resume as a depress, and continue as no change', () => {
@@ -185,7 +232,7 @@ describe('pedal span detection', () => {
           expect(result.scoreTiming.pedalSpans).toBeUndefined();
         }
         expect(spans).toHaveLength(fixture.expectedSpanCount);
-        expect(pedalWarnings(result)).toEqual([]);
+        expect(pedalWarnings(result)).toEqual(fixture.expectedPedalWarnings ?? []);
 
         let changes = 0;
         for (let index = 0; index < spans.length; index += 1) {

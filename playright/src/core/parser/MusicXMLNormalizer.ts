@@ -901,6 +901,20 @@ function readDirectionOffsetDivisions(directionChildren: unknown[]): number {
   return 0;
 }
 
+/**
+ * A direction's `<staff>`. Absent means staff 1, the same default notes use,
+ * so a staff-less mark joins an explicit staff-1 line instead of forming its own.
+ */
+function readDirectionStaff(directionChildren: unknown[]): number {
+  for (const child of directionChildren) {
+    if (isRecord(child) && 'staff' in child) {
+      return toNumber(readOrderedText(child.staff), 1);
+    }
+  }
+
+  return 1;
+}
+
 /** Duration / chord / grace flags for a raw ordered `<note>` wrapper. */
 function readNoteTimelineFlags(noteChildren: unknown[]): {
   duration: number;
@@ -1274,13 +1288,21 @@ function readPedalTypesFromDirection(directionChildren: unknown[]): unknown[] {
   return types;
 }
 
+/** Unpaired marks collected across every pedal line, reported once per kind. */
+interface UnpairedPedalEvents {
+  strayStops: PedalEvent[];
+  danglingStarts: PedalEvent[];
+}
+
 /**
- * Pairs one part's pedal events into spans. Stops with nothing down are
- * ignored, a start while already down re-pedals (closes and reopens, like a
- * change), and a span still open at the end of the part is discarded rather
- * than extended to the end of the piece. Zero-length spans are dropped.
+ * Pairs one pedal line's events (one part, one staff) into spans. Stops with
+ * nothing down are ignored, a start while already down re-pedals (closes and
+ * reopens, like a change), and a span still open at the end of the part is
+ * discarded rather than extended to the end of the piece. Zero-length spans
+ * are dropped. A mark engraved twice (same type, same onset, same line) is one
+ * mark: without folding, the second stop of a doubled start/stop pair warns.
  */
-function pairPedalEvents(events: PedalEvent[], warnings: string[]): PedalSpan[] {
+function pairPedalEvents(events: PedalEvent[], unpaired: UnpairedPedalEvents): PedalSpan[] {
   const sorted = events
     .map((event, index) => ({ event, index }))
     .sort(
@@ -1289,7 +1311,11 @@ function pairPedalEvents(events: PedalEvent[], warnings: string[]): PedalSpan[] 
         PEDAL_EVENT_ORDER[a.event.type] - PEDAL_EVENT_ORDER[b.event.type] ||
         a.index - b.index,
     )
-    .map(({ event }) => event);
+    .map(({ event }) => event)
+    .filter(
+      (event, index, all) =>
+        index === 0 || event.onset !== all[index - 1].onset || event.type !== all[index - 1].type,
+    );
 
   const spans: PedalSpan[] = [];
   let open: PedalEvent | null = null;
@@ -1303,9 +1329,7 @@ function pairPedalEvents(events: PedalEvent[], warnings: string[]): PedalSpan[] 
   for (const event of sorted) {
     if (event.type === 'stop') {
       if (open === null) {
-        warnings.push(
-          `A pedal release at onset ${event.onset} (measure ${event.measureNumber}) has no pedal down before it; ignored.`,
-        );
+        unpaired.strayStops.push(event);
         continue;
       }
       close(event.onset);
@@ -1318,13 +1342,42 @@ function pairPedalEvents(events: PedalEvent[], warnings: string[]): PedalSpan[] 
   }
 
   if (open !== null) {
-    const dangling: PedalEvent = open;
-    warnings.push(
-      `A pedal down at onset ${dangling.onset} (measure ${dangling.measureNumber}) has no release; no pedal applied.`,
-    );
+    unpaired.danglingStarts.push(open);
   }
 
   return spans;
+}
+
+/** One warning per kind: the exact mark when there is one, a count and the first measure otherwise. */
+function unpairedPedalWarnings({ strayStops, danglingStarts }: UnpairedPedalEvents): string[] {
+  const byTime = (a: PedalEvent, b: PedalEvent) => a.onset - b.onset;
+  const warnings: string[] = [];
+
+  if (strayStops.length === 1) {
+    const [stop] = strayStops;
+    warnings.push(
+      `A pedal release at onset ${stop.onset} (measure ${stop.measureNumber}) has no pedal down before it; ignored.`,
+    );
+  } else if (strayStops.length > 1) {
+    const first = [...strayStops].sort(byTime)[0];
+    warnings.push(
+      `${strayStops.length} pedal releases have no pedal down before them (first at measure ${first.measureNumber}); ignored.`,
+    );
+  }
+
+  if (danglingStarts.length === 1) {
+    const [start] = danglingStarts;
+    warnings.push(
+      `A pedal down at onset ${start.onset} (measure ${start.measureNumber}) has no release; no pedal applied.`,
+    );
+  } else if (danglingStarts.length > 1) {
+    const first = [...danglingStarts].sort(byTime)[0];
+    warnings.push(
+      `${danglingStarts.length} pedal downs have no release (first at measure ${first.measureNumber}); no pedal applied.`,
+    );
+  }
+
+  return warnings;
 }
 
 /** Union of span lists: strictly overlapping spans merge, abutting spans (a change) stay separate. */
@@ -1348,10 +1401,12 @@ function unionPedalSpans(spanLists: PedalSpan[][]): PedalSpan[] {
 
 /**
  * Sustain-pedal spans from `<direction><direction-type><pedal type>` marks,
- * placed on the same raw timeline as the tempo map. Every part is read, since
- * the pedal is one physical device: when several parts carry pedal marks the
- * result is their union (down whenever any part has it down), with a warning
- * if they disagree. Metadata only - nothing in the script changes.
+ * placed on the same raw timeline as the tempo map. The pedal is one physical
+ * device, but each (part, staff) carries its own pedal line: a two-staff part
+ * may engrave concurrent lines under both staves, so each line is paired on
+ * its own and the lines are unioned (down whenever any line has it down).
+ * Per-staff lines are a normal engraving choice and union silently; parts
+ * that disagree still warn. Metadata only - nothing in the script changes.
  */
 export function extractPedalSpans(
   rawXmlObj: unknown,
@@ -1371,13 +1426,14 @@ export function extractPedalSpans(
 
   let sawSostenuto = false;
   const partSpanLists: PedalSpan[][] = [];
+  const unpaired: UnpairedPedalEvents = { strayStops: [], danglingStarts: [] };
 
   for (const partEntry of scorePartwiseEntry['score-partwise']) {
     if (!isRecord(partEntry) || !Array.isArray(partEntry.part)) {
       continue;
     }
 
-    const events: PedalEvent[] = [];
+    const eventsByStaff = new Map<number, PedalEvent[]>();
     walkPartTimeline(partEntry.part, canonicalDivisionsPerQuarter, (visit) => {
       if (visit.tag !== 'direction' || !Array.isArray(visit.child.direction)) {
         return;
@@ -1389,20 +1445,28 @@ export function extractPedalSpans(
       }
 
       const onset = visit.onsetWithOffset(readDirectionOffsetDivisions(visit.child.direction));
+      const staff = readDirectionStaff(visit.child.direction);
       for (const rawType of rawTypes) {
         const type = damperPedalEventType(rawType);
         if (type === 'sostenuto') {
           sawSostenuto = true;
         } else if (type !== null) {
-          events.push({ onset, type, measureNumber: visit.measureNumber });
+          const staffEvents = eventsByStaff.get(staff) ?? [];
+          staffEvents.push({ onset, type, measureNumber: visit.measureNumber });
+          eventsByStaff.set(staff, staffEvents);
         }
       }
     });
 
-    if (events.length > 0) {
-      partSpanLists.push(pairPedalEvents(events, warnings));
+    if (eventsByStaff.size > 0) {
+      const staffSpanLists = [...eventsByStaff.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([, events]) => pairPedalEvents(events, unpaired));
+      partSpanLists.push(unionPedalSpans(staffSpanLists));
     }
   }
+
+  warnings.push(...unpairedPedalWarnings(unpaired));
 
   if (sawSostenuto) {
     warnings.push('Sostenuto pedal marks are not modeled in playback; ignored.');

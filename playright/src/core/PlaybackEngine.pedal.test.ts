@@ -187,11 +187,13 @@ const PEDAL_FIXTURES: Array<{
   /**
    * Pinned peak concurrent voices with pedal, release tail included (measured
    * 2026-10-02; unpedaled / hold-to-lift peaks: clair 22/32, constant 13/16,
-   * tetoris 22/27, glimpse 15/23, hoyo 17/27, chase 8/10, arpeggio 5/33).
+   * tetoris 22/27, glimpse 15/23, hoyo 17/27, chase 8/10, arpeggio 5/33;
+   * love-live 21/33 measured 2026-12-18, two concurrent per-staff pedal lines).
    * A rise means voices are piling up.
    */
   maxPedalVoices: number;
 }> = [
+  { name: 'love-live', load: () => loadMxl('love-live-sunshine-water-blue-new-world-misc-cartoons.mxl'), maxPedalVoices: 25 },
   { name: 'clair-de-lune', load: () => loadMxl('clair-de-lune-debussy.mxl'), maxPedalVoices: 24 },
   { name: 'constant-moderato', load: () => loadXml('constant-moderato.musicxml'), maxPedalVoices: 13 },
   { name: 'tetoris', load: () => loadMxl('tetoris.mxl'), maxPedalVoices: 26 },

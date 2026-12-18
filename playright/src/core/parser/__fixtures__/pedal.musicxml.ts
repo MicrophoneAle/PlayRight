@@ -121,3 +121,51 @@ export const PEDAL_ACROSS_REPEAT_MUSICXML = score(
     '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline></measure><measure number="3">',
   ),
 );
+
+const rh = (step: string) =>
+  `<note><pitch><step>${step}</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>`;
+
+/** Pedal mark on an explicit staff, or with no `<staff>` child when `staff` is null. */
+const pedOn = (staff: number | null, type: string) =>
+  `<direction placement="below"><direction-type><pedal type="${type}" line="yes"/></direction-type>${staff === null ? '' : `<staff>${staff}</staff>`}</direction>`;
+
+const RH_BAR = [rh('E'), rh('F'), rh('G'), rh('A')];
+const BACKUP_BAR = '<backup><duration>4</duration></backup>';
+
+/**
+ * Reduced from love-live (Water Blue New World): one two-staff part carrying
+ * a pedal line under each staff at once. m1-m2 both lines pedal each bar; m3
+ * opens both lines with no lift and m4 lifts both at its downbeat, so two
+ * lines are open across a barline; in m5 the lines overlap without matching
+ * (staff 1 [16,18), staff 2 [17,20)). Spans [0,4) [4,8) [8,12) [16,20), no warnings.
+ */
+export const PEDAL_TWO_STAFF_LINES_MUSICXML = score(
+  part('P1', [
+    [pedOn(1, 'start'), ...RH_BAR, pedOn(1, 'stop'), BACKUP_BAR, pedOn(2, 'start'), ...BAR, pedOn(2, 'stop')],
+    [pedOn(1, 'start'), ...RH_BAR, pedOn(1, 'stop'), BACKUP_BAR, pedOn(2, 'start'), ...BAR, pedOn(2, 'stop')],
+    [pedOn(1, 'start'), ...RH_BAR, BACKUP_BAR, pedOn(2, 'start'), ...BAR],
+    [pedOn(1, 'stop'), ...RH_BAR, BACKUP_BAR, pedOn(2, 'stop'), ...BAR],
+    [
+      pedOn(1, 'start'), rh('E'), rh('F'), pedOn(1, 'stop'), rh('G'), rh('A'),
+      BACKUP_BAR, q('C'), pedOn(2, 'start'), q('D'), q('E'), q('F'), pedOn(2, 'stop'),
+    ],
+  ]),
+);
+
+/**
+ * A staff-less pedal direction keys as staff 1 (the MusicXML default notes
+ * use too), so its depress pairs with an explicit staff-1 lift. Span [0,4).
+ */
+export const PEDAL_STAFFLESS_JOINS_STAFF_ONE_MUSICXML = score(
+  part('P1', [[pedOn(null, 'start'), ...RH_BAR, pedOn(1, 'stop'), BACKUP_BAR, ...BAR]]),
+);
+
+/** A start and stop each engraved twice on one line, as love-live m61 does. Span [0,4), no warning. */
+export const PEDAL_DOUBLED_MARKS_MUSICXML = score(
+  part('P1', [[ped('start'), ped('start'), ...BAR, ped('stop'), ped('stop')]]),
+);
+
+/** Two lifts with nothing down (onsets 1 and 2), then a real span [3,4). One counted warning. */
+export const MULTIPLE_STRAY_PEDAL_STOPS_MUSICXML = score(
+  part('P1', [[q('C'), ped('stop'), q('D'), ped('stop'), q('E'), ped('start'), q('F'), ped('stop')]]),
+);
