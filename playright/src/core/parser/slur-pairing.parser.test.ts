@@ -7,6 +7,7 @@ import {
   GRACE_INTO_MAIN_SLUR_MUSICXML,
   GRACE_TO_GRACE_SLUR_MUSICXML,
   MULTI_VOICE_SLURS_MUSICXML,
+  REOPENED_SLUR_MUSICXML,
   SLUR_STOP_ON_TIE_MERGED_NOTE_MUSICXML,
 } from './__fixtures__/slurs.musicxml.ts';
 
@@ -114,6 +115,22 @@ describe('slur pairing - real fixtures', () => {
     });
   }
 
+  it('clair-de-lune: pinned slur notices, reopened slurs grouped into one', () => {
+    // 50 of 148 slurs break, nearly all cross-staff or cross-voice MuseScore
+    // exports. 44 are dropped by a same-voice reopen; 6 dangle to the end.
+    const result = parseMusicXmlToScript(loadXml('clair-de-lune-debussy.musicxml'));
+    expect(result.warnings.filter((w) => w.toLowerCase().includes('slur'))).toEqual([
+      '44 slurs were reopened in the same voice before their stop (first at measure 27); dropped, no legato applied.',
+      'A slur starting at onset 240 (measure 1) has no matching stop; no legato applied.',
+      'A slur starting at onset 63361 (measure 30) has no matching stop; no legato applied.',
+      'A slur starting at onset 120961 (measure 57) has no matching stop; no legato applied.',
+      'A slur starting at onset 83521 (measure 39) has no matching stop; no legato applied.',
+      'A slur starting at onset 134161 (measure 63) has no matching stop; no legato applied.',
+      'A slur starting at onset 136801 (measure 64) has no matching stop; no legato applied.',
+    ]);
+    expect(countSlurLegatoNotes(result)).toBe(704);
+  });
+
   it('river-flows-in-you: m23 three-simultaneous-slur-numbers resolves to a boolean union, not triple-marking', async () => {
     const { script } = parseMusicXmlToScript(await loadMxl('river-flows-in-you.mxl'));
     const m23Notes = notesAtMeasure(script, 23);
@@ -178,6 +195,15 @@ describe('slur pairing - real fixtures', () => {
 });
 
 describe('slur pairing - synthetic edge cases', () => {
+  it('reopened slur number: drops the earlier slur with a notice, pairs the later one', () => {
+    const { script, warnings } = parseMusicXmlToScript(REOPENED_SLUR_MUSICXML);
+
+    expect(warnings).toEqual([
+      'A slur starting at onset 0 (measure 1) was reopened in the same voice before its stop; dropped, no legato applied.',
+    ]);
+    expect(flaggedPitches(script.flatMap((step) => step.notes))).toEqual(['D4']);
+  });
+
   it('dangling slur start: warns, no flag set, no crash', () => {
     const { script, warnings } = parseMusicXmlToScript(DANGLING_SLUR_START_MUSICXML);
     const slurWarnings = warnings.filter((w) => w.toLowerCase().includes('slur'));
@@ -258,12 +284,23 @@ describe('slur capture does not perturb parse-time timeline bookkeeping', () => 
     });
   }
 
+  it('clair-de-lune: stripping slur tags produces an identical script except for slurLegatoNext', () => {
+    const xml = loadXml('clair-de-lune-debussy.musicxml');
+    const withSlurs = parseMusicXmlToScript(xml);
+    const withoutSlurs = parseMusicXmlToScript(stripSlurTags(xml));
+
+    expect(withoutSlurs.scoreTiming).toEqual(withSlurs.scoreTiming);
+    expect(withoutSlurs.playbackOrder).toEqual(withSlurs.playbackOrder);
+    expect(withoutSlurFlag(withoutSlurs.script)).toEqual(withoutSlurFlag(withSlurs.script));
+  });
+
   for (const fixture of [
     { name: 'dangling-slur-start', xml: DANGLING_SLUR_START_MUSICXML },
     { name: 'slur-stop-on-tie-merged-note', xml: SLUR_STOP_ON_TIE_MERGED_NOTE_MUSICXML },
     { name: 'multi-voice-slurs', xml: MULTI_VOICE_SLURS_MUSICXML },
     { name: 'grace-to-grace-slur', xml: GRACE_TO_GRACE_SLUR_MUSICXML },
     { name: 'grace-into-main-slur', xml: GRACE_INTO_MAIN_SLUR_MUSICXML },
+    { name: 'reopened-slur', xml: REOPENED_SLUR_MUSICXML },
   ]) {
     it(`${fixture.name}: stripping slur tags produces an identical script except for slurLegatoNext`, () => {
       const withSlurs = parseMusicXmlToScript(fixture.xml);

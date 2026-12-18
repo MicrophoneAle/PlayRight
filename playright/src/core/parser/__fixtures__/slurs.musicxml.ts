@@ -206,3 +206,23 @@ export const GRACE_INTO_MAIN_SLUR_MUSICXML = `<?xml version="1.0" encoding="UTF-
     </measure>
   </part>
 </score-partwise>`;
+
+/**
+ * Slur #1 opens on C4 and reopens on D4 in the same staff and voice before
+ * any stop (clair-de-lune m39 / m47 pattern). The C4 slur is dropped with a
+ * notice; the D4 slur pairs with the stop on E4, so only D4 is legato.
+ */
+export const REOPENED_SLUR_MUSICXML = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+      </attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><notations><slur type="start" number="1"/></notations></note>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><notations><slur type="start" number="1"/></notations></note>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><notations><slur type="stop" number="1"/></notations></note>
+      <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration></note>
+    </measure>
+  </part>
+</score-partwise>`;

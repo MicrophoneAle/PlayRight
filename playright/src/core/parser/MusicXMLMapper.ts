@@ -275,8 +275,9 @@ function appendToOpenSlurs(
 /**
  * Open a slur accumulator. `firstMemberIndex` is null when the start lands on
  * a grace note (delegates to whatever main note appends next). A colliding
- * re-start silently discards the orphaned prior members (never finalized, so
- * nothing is ever mismarked), the same degrade-safe posture as registerOpenTie.
+ * re-start discards the orphaned prior members (never finalized, so nothing
+ * is ever mismarked), the same degrade-safe posture as registerOpenTie, and
+ * records them in `reopened` so the loss is reported instead of silent.
  */
 function openSlur(
   openSlurs: Map<string, number[]>,
@@ -284,7 +285,12 @@ function openSlur(
   voiceKey: string,
   slurNumber: number,
   firstMemberIndex: number | null,
+  reopened: number[][],
 ): void {
+  const prior = openSlurs.get(slurKeyFor(voiceKey, slurNumber));
+  if (prior !== undefined) {
+    reopened.push(prior);
+  }
   openSlurs.set(
     slurKeyFor(voiceKey, slurNumber),
     firstMemberIndex === null ? [] : [firstMemberIndex],
@@ -317,6 +323,38 @@ function closeSlur(
 
   openSlurs.delete(key);
   removeOpenSlurNumber(openSlurNumbersByVoice, voiceKey, slurNumber);
+}
+
+/**
+ * One notice for slurs dropped because their number reopened in the same
+ * staff and voice before any stop: the exact slur when there is one, a count
+ * and the first measure otherwise (grace-run starts have no main note to cite).
+ */
+function reopenedSlurWarnings(
+  reopened: number[][],
+  absoluteNotes: Array<{ note: ScriptNote; onset: number; measureNumber: number }>,
+): string[] {
+  if (reopened.length === 0) {
+    return [];
+  }
+
+  const firsts = reopened
+    .filter((members) => members.length > 0)
+    .map((members) => absoluteNotes[members[0]])
+    .sort((a, b) => a.onset - b.onset);
+
+  if (reopened.length === 1) {
+    return [
+      firsts.length === 1
+        ? `A slur starting at onset ${firsts[0].onset} (measure ${firsts[0].measureNumber}) was reopened in the same voice before its stop; dropped, no legato applied.`
+        : 'A slur start on a grace run was reopened in the same voice before its stop; dropped, no legato applied.',
+    ];
+  }
+
+  const where = firsts.length > 0 ? ` (first at measure ${firsts[0].measureNumber})` : '';
+  return [
+    `${reopened.length} slurs were reopened in the same voice before their stop${where}; dropped, no legato applied.`,
+  ];
 }
 
 /** Slur starts with no matching stop by end of the voice/piece are discarded with a warning, never inventing legato to end-of-piece. */
@@ -625,6 +663,7 @@ export class MusicXMLMapper {
     const openSlurs = new Map<string, number[]>();
     const openSlurNumbersByVoice = new Map<string, Set<number>>();
     const unmatchedTieStops: UnmatchedTieStop[] = [];
+    const reopenedSlurs: number[][] = [];
     const warnings: string[] = [];
     const multiStaffPart = partUsesMultipleStaves(elements);
 
@@ -677,7 +716,7 @@ export class MusicXMLMapper {
             closeSlur(openSlurs, openSlurNumbersByVoice, absoluteNotes, graceVoiceKey, slurNumber);
           }
           for (const slurNumber of element.slurStarts) {
-            openSlur(openSlurs, openSlurNumbersByVoice, graceVoiceKey, slurNumber, null);
+            openSlur(openSlurs, openSlurNumbersByVoice, graceVoiceKey, slurNumber, null, reopenedSlurs);
           }
         }
         continue;
@@ -758,6 +797,7 @@ export class MusicXMLMapper {
               voiceKey,
               slurNumber,
               tieMergeTargetIndex,
+              reopenedSlurs,
             );
           }
 
@@ -815,7 +855,7 @@ export class MusicXMLMapper {
           closeSlur(openSlurs, openSlurNumbersByVoice, absoluteNotes, voiceKey, slurNumber);
         }
         for (const slurNumber of element.slurStarts) {
-          openSlur(openSlurs, openSlurNumbersByVoice, voiceKey, slurNumber, absoluteNotes.length - 1);
+          openSlur(openSlurs, openSlurNumbersByVoice, voiceKey, slurNumber, absoluteNotes.length - 1, reopenedSlurs);
         }
 
         if (!canFollowWithChordTone(nextNote)) {
@@ -838,7 +878,7 @@ export class MusicXMLMapper {
           closeSlur(openSlurs, openSlurNumbersByVoice, absoluteNotes, voiceKey, slurNumber);
         }
         for (const slurNumber of element.slurStarts) {
-          openSlur(openSlurs, openSlurNumbersByVoice, voiceKey, slurNumber, absoluteNotes.length - 1);
+          openSlur(openSlurs, openSlurNumbersByVoice, voiceKey, slurNumber, absoluteNotes.length - 1, reopenedSlurs);
         }
 
         chordAnchorEligible = true;
@@ -854,6 +894,7 @@ export class MusicXMLMapper {
 
     flushPendingTimeAdvance();
     clearDanglingOpenTies(openTies, absoluteNotes, unmatchedTieStops, warnings);
+    warnings.push(...reopenedSlurWarnings(reopenedSlurs, absoluteNotes));
     clearDanglingOpenSlurs(openSlurs, absoluteNotes, warnings);
 
     return {
