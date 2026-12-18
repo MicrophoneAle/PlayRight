@@ -168,14 +168,39 @@ function mergeOpenTie(
   return true;
 }
 
+/** A tie stop that matched no open tie: its notice slot and the note created for it. */
+interface UnmatchedTieStop {
+  warningIndex: number;
+  noteIndex: number;
+}
+
 function clearDanglingOpenTies(
   openTies: Map<string, number>,
   absoluteNotes: Array<{ note: ScriptNote; onset: number; measureNumber: number }>,
+  unmatchedTieStops: UnmatchedTieStop[],
   warnings: string[],
 ): void {
+  const unclaimedStops = [...unmatchedTieStops];
+
   for (const tiedNoteIndex of openTies.values()) {
     const entry = absoluteNotes[tiedNoteIndex];
     entry.note.tiedToNext = false;
+
+    // The other half of an unmatched stop: same key, stop sounding exactly
+    // where this start ends. MuseScore can write the stop's voice first, so
+    // the stop was seen before the start existed. One tie, one notice.
+    const endOnset = entry.onset + (entry.note.durationDivisions ?? 0);
+    const pairIndex = unclaimedStops.findIndex(({ noteIndex }) => {
+      const stop = absoluteNotes[noteIndex];
+      return stop.note.midi === entry.note.midi && stop.onset === endOnset;
+    });
+    if (pairIndex !== -1) {
+      const [{ warningIndex, noteIndex }] = unclaimedStops.splice(pairIndex, 1);
+      warnings[warningIndex] =
+        `A tie on ${entry.note.pitch} (measure ${entry.measureNumber}) has its stop written before its start, in another voice (start onset ${entry.onset}, stop onset ${absoluteNotes[noteIndex].onset}); playing the two notes separately.`;
+      continue;
+    }
+
     warnings.push(
       `A tie starting at onset ${entry.onset} (measure ${entry.measureNumber}, ${entry.note.pitch}) has no matching stop; treating as a non-tied note.`,
     );
@@ -599,6 +624,7 @@ export class MusicXMLMapper {
     const openTies = new Map<string, number>();
     const openSlurs = new Map<string, number[]>();
     const openSlurNumbersByVoice = new Map<string, Set<number>>();
+    const unmatchedTieStops: UnmatchedTieStop[] = [];
     const warnings: string[] = [];
     const multiStaffPart = partUsesMultipleStaves(elements);
 
@@ -692,6 +718,7 @@ export class MusicXMLMapper {
       }
 
       const tieKey = tieKeyForElement(element);
+      let unmatchedStopWarningIndex: number | null = null;
       const isTieEnd = element.isTieStop && !element.isTieStart;
       const isTieMiddle = element.isTieStop && element.isTieStart;
       const openTieMatch =
@@ -754,8 +781,9 @@ export class MusicXMLMapper {
         // Unmatched tie-stop/continue: never drop the note. Warn and fall
         // through to create it as a normal (or tie-start) note.
         warnings.push(
-          `Tie stop for ${element.step}${element.octave} at measure ${element.measureNumber} has no matching start; treating as a normal note.`,
+          `Tie stop for ${formatPitch(element.step, element.octave, element.alter)} at measure ${element.measureNumber} has no matching start; treating as a normal note.`,
         );
+        unmatchedStopWarningIndex = warnings.length - 1;
       }
 
       const scriptNote = createScriptNote(
@@ -763,6 +791,14 @@ export class MusicXMLMapper {
         canonicalDivisionsPerQuarter,
         multiStaffPart,
       );
+      const recordUnmatchedStop = (): void => {
+        if (unmatchedStopWarningIndex !== null) {
+          unmatchedTieStops.push({
+            warningIndex: unmatchedStopWarningIndex,
+            noteIndex: absoluteNotes.length - 1,
+          });
+        }
+      };
 
       if (effectiveIsChord && absoluteNotes.length > 0) {
         absoluteNotes.push({
@@ -770,6 +806,7 @@ export class MusicXMLMapper {
           onset: chordAnchorOnset,
           measureNumber: element.measureNumber,
         });
+        recordUnmatchedStop();
         if (element.isTieStart) {
           registerOpenTie(openTies, tieKey, absoluteNotes, absoluteNotes.length - 1);
         }
@@ -791,6 +828,7 @@ export class MusicXMLMapper {
           measureNumber: element.measureNumber,
           ...(pendingGraceNotes.length > 0 ? { graceBefore: pendingGraceNotes } : {}),
         });
+        recordUnmatchedStop();
         pendingGraceNotes = [];
         if (element.isTieStart) {
           registerOpenTie(openTies, tieKey, absoluteNotes, absoluteNotes.length - 1);
@@ -815,7 +853,7 @@ export class MusicXMLMapper {
     }
 
     flushPendingTimeAdvance();
-    clearDanglingOpenTies(openTies, absoluteNotes, warnings);
+    clearDanglingOpenTies(openTies, absoluteNotes, unmatchedTieStops, warnings);
     clearDanglingOpenSlurs(openSlurs, absoluteNotes, warnings);
 
     return {

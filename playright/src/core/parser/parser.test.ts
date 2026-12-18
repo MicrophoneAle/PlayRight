@@ -519,6 +519,37 @@ describe('parseMusicXmlToScript', () => {
     );
   });
 
+  it('reports a tie whose stop is written before its start, in another voice, as one notice', () => {
+    // Reduced from clair-de-lune m61: voice 6 holds the Cb4 stop at beat 3,
+    // voice 8 (written after the backup) holds its start at beat 2.
+    const STOP_BEFORE_START = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><key><fifths>-5</fifths></key><staves>2</staves></attributes>
+      <note><pitch><step>A</step><alter>-1</alter><octave>2</octave></pitch><duration>2</duration><voice>6</voice><staff>2</staff></note>
+      <note><pitch><step>C</step><alter>-1</alter><octave>4</octave></pitch><duration>1</duration><tie type="stop"/><voice>6</voice><staff>2</staff><notations><tied type="stop"/></notations></note>
+      <backup><duration>3</duration></backup>
+      <forward><duration>1</duration></forward>
+      <note><pitch><step>C</step><alter>-1</alter><octave>4</octave></pitch><duration>1</duration><tie type="start"/><voice>8</voice><staff>2</staff><notations><tied type="start"/></notations></note>
+      <forward><duration>1</duration></forward>
+    </measure>
+  </part>
+</score-partwise>`;
+
+    const { script, warnings } = parseMusicXmlToScript(STOP_BEFORE_START);
+
+    expect(script.map((step) => [step.onset, step.notes.map((note) => note.pitch)])).toEqual([
+      [0, ['Ab2']],
+      [1, ['Cb4']],
+      [2, ['Cb4']],
+    ]);
+    expect(script.every((step) => step.notes.every((note) => !note.tiedToNext))).toBe(true);
+    expect(warnings).toEqual([
+      'A tie on Cb4 (measure 1) has its stop written before its start, in another voice (start onset 1, stop onset 2); playing the two notes separately.',
+    ]);
+  });
+
   it('keeps same-pitch ties in different voices on one staff separate', () => {
     const TWO_VOICE_TIE = `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="3.1">
