@@ -585,19 +585,18 @@ export class PracticeEngine {
       return;
     }
 
-    this.recordScoringAttempt('wrong');
-
+    // Sound first, score after: the attack must not wait on a store write.
+    // Scoring reads only the walk position, which the attack does not move.
     const feedbackMidi = wrongNoteFeedbackMidi(mapping, this.practiceNotesForStep);
-    if (feedbackMidi === null) {
-      return;
+    if (feedbackMidi !== null) {
+      if (useEngineStore.getState().engineMode === 'two-hand') {
+        this.sustainNote(feedbackMidi, mapping);
+      } else {
+        this.playNotePreview(feedbackMidi);
+      }
     }
 
-    if (useEngineStore.getState().engineMode === 'two-hand') {
-      this.sustainNote(feedbackMidi, mapping);
-      return;
-    }
-
-    this.playNotePreview(feedbackMidi);
+    this.recordScoringAttempt('wrong');
   }
 
   private releaseAllSoundingNotes(): void {

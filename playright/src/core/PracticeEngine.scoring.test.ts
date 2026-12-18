@@ -96,6 +96,27 @@ describe('PracticeEngine scoring - two-hand finger input', () => {
     expect(audio.noteOff).toHaveBeenCalledWith(62);
   });
 
+  it('sounds a wrong finger press before recording it, so the attack never waits on scoring', () => {
+    makeScript([
+      {
+        order: 0,
+        onset: 0,
+        measureNumber: 1,
+        notes: [{ pitch: 'C4', midi: 60, hand: 'R', finger: 1 }],
+      },
+    ]);
+    engine.start();
+    const wrongAtAttack: number[] = [];
+    vi.mocked(audio.noteOn).mockImplementation(() => {
+      wrongAtAttack.push(useEngineStore.getState().practiceWrongNotes);
+    });
+
+    engine.handleFingerPress({ hand: 'R', finger: 5 });
+
+    expect(wrongAtAttack).toEqual([0]);
+    expect(totals()).toEqual({ correct: 0, wrong: 1 });
+  });
+
   it('carries the score across a pause, whichever way the run is resumed', () => {
     makeScript(TWO_STEP_SCRIPT);
     engine.start();

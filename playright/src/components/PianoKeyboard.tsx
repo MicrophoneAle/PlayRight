@@ -218,6 +218,17 @@ function getKeyHighlightState(
   return { isExpected, isPressed: isPhysicallyActive };
 }
 
+/**
+ * The key-highlight listeners run in the bubble phase so the audio path always
+ * attacks first. InputManager listens on window in the capture phase, and every
+ * capture listener on window runs before any bubble listener, whatever order
+ * they were registered in. These handlers flushSync a keyboard render (~5-10ms),
+ * and they used to be capture listeners too, so that render ran in front of the
+ * attack whenever this effect had registered before App's InputManager: on
+ * every fresh load, until a mode switch or scope shift re-registered it behind.
+ */
+const KEY_HIGHLIGHT_LISTENER_PHASE = { capture: false } as const;
+
 export function PianoKeyboard() {
   const scopeStartMidi = useEngineStore((state) => state.scopeStartMidi);
   const scopeTranspose = useEngineStore((state) => state.scopeTranspose);
@@ -585,12 +596,13 @@ export function PianoKeyboard() {
         });
       };
 
-      window.addEventListener('keydown', handleKeyDown, { capture: true });
-      window.addEventListener('keyup', handleKeyUp, { capture: true });
+      // Bubble phase, never capture: see KEY_HIGHLIGHT_LISTENER_PHASE.
+      window.addEventListener('keydown', handleKeyDown, KEY_HIGHLIGHT_LISTENER_PHASE);
+      window.addEventListener('keyup', handleKeyUp, KEY_HIGHLIGHT_LISTENER_PHASE);
 
       return () => {
-        window.removeEventListener('keydown', handleKeyDown, { capture: true });
-        window.removeEventListener('keyup', handleKeyUp, { capture: true });
+        window.removeEventListener('keydown', handleKeyDown, KEY_HIGHLIGHT_LISTENER_PHASE);
+        window.removeEventListener('keyup', handleKeyUp, KEY_HIGHLIGHT_LISTENER_PHASE);
       };
     }
 
@@ -670,12 +682,13 @@ export function PianoKeyboard() {
       });
     };
 
-    window.addEventListener('keydown', handleKeyDown, { capture: true });
-    window.addEventListener('keyup', handleKeyUp, { capture: true });
+    // Bubble phase, never capture: see KEY_HIGHLIGHT_LISTENER_PHASE.
+    window.addEventListener('keydown', handleKeyDown, KEY_HIGHLIGHT_LISTENER_PHASE);
+    window.addEventListener('keyup', handleKeyUp, KEY_HIGHLIGHT_LISTENER_PHASE);
 
     return () => {
-      window.removeEventListener('keydown', handleKeyDown, { capture: true });
-      window.removeEventListener('keyup', handleKeyUp, { capture: true });
+      window.removeEventListener('keydown', handleKeyDown, KEY_HIGHLIGHT_LISTENER_PHASE);
+      window.removeEventListener('keyup', handleKeyUp, KEY_HIGHLIGHT_LISTENER_PHASE);
     };
   }, [isTwoHand, keyMap]);
 
