@@ -8,6 +8,8 @@ import {
   GRACE_TO_GRACE_SLUR_MUSICXML,
   MULTI_VOICE_SLURS_MUSICXML,
   REOPENED_SLUR_MUSICXML,
+  SLUR_ACROSS_HIDDEN_REST_MUSICXML,
+  SLUR_ACROSS_VISIBLE_REST_MUSICXML,
   SLUR_STOP_ON_TIE_MERGED_NOTE_MUSICXML,
 } from './__fixtures__/slurs.musicxml.ts';
 
@@ -117,10 +119,13 @@ describe('slur pairing - real fixtures', () => {
 
   it('clair-de-lune: pinned slur notices, reopened slurs grouped into one', () => {
     // 50 of 148 slurs break, nearly all cross-staff or cross-voice MuseScore
-    // exports. 44 are dropped by a same-voice reopen; 6 dangle to the end.
+    // exports. 42 are dropped by a same-voice reopen, 3 at a visible rest in
+    // their voice (including m59's, which used to graft onto a stop five
+    // measures later), and 6 dangle to the end.
     const result = parseMusicXmlToScript(loadXml('clair-de-lune-debussy.musicxml'));
     expect(result.warnings.filter((w) => w.toLowerCase().includes('slur'))).toEqual([
-      '44 slurs were reopened in the same voice before their stop (first at measure 27); dropped, no legato applied.',
+      '42 slurs were reopened in the same voice before their stop (first at measure 27); dropped, no legato applied.',
+      '3 slurs were still open when their voice rested (first at measure 49); dropped, no legato applied.',
       'A slur starting at onset 240 (measure 1) has no matching stop; no legato applied.',
       'A slur starting at onset 63361 (measure 30) has no matching stop; no legato applied.',
       'A slur starting at onset 120961 (measure 57) has no matching stop; no legato applied.',
@@ -128,7 +133,8 @@ describe('slur pairing - real fixtures', () => {
       'A slur starting at onset 134161 (measure 63) has no matching stop; no legato applied.',
       'A slur starting at onset 136801 (measure 64) has no matching stop; no legato applied.',
     ]);
-    expect(countSlurLegatoNotes(result)).toBe(704);
+    // 704 before the rest boundary; the 17 dropped were the bogus m59-m64 span.
+    expect(countSlurLegatoNotes(result)).toBe(687);
   });
 
   it('river-flows-in-you: m23 three-simultaneous-slur-numbers resolves to a boolean union, not triple-marking', async () => {
@@ -195,6 +201,22 @@ describe('slur pairing - real fixtures', () => {
 });
 
 describe('slur pairing - synthetic edge cases', () => {
+  it('a visible rest retires a slur whose stop was lost, so a later stop cannot graft onto it', () => {
+    const { script, warnings } = parseMusicXmlToScript(SLUR_ACROSS_VISIBLE_REST_MUSICXML);
+
+    expect(warnings).toEqual([
+      'A slur starting at onset 0 (measure 1) was still open when its voice rested; dropped, no legato applied.',
+    ]);
+    expect(everyNoteLacksSlurFlag(script)).toBe(true);
+  });
+
+  it('a hidden padding rest does not retire a slur: the phrase still pairs across it', () => {
+    const { script, warnings } = parseMusicXmlToScript(SLUR_ACROSS_HIDDEN_REST_MUSICXML);
+
+    expect(warnings).toEqual([]);
+    expect(flaggedPitches(script.flatMap((step) => step.notes))).toEqual(['C4', 'D4', 'E4', 'F4']);
+  });
+
   it('reopened slur number: drops the earlier slur with a notice, pairs the later one', () => {
     const { script, warnings } = parseMusicXmlToScript(REOPENED_SLUR_MUSICXML);
 
@@ -301,6 +323,8 @@ describe('slur capture does not perturb parse-time timeline bookkeeping', () => 
     { name: 'grace-to-grace-slur', xml: GRACE_TO_GRACE_SLUR_MUSICXML },
     { name: 'grace-into-main-slur', xml: GRACE_INTO_MAIN_SLUR_MUSICXML },
     { name: 'reopened-slur', xml: REOPENED_SLUR_MUSICXML },
+    { name: 'slur-across-visible-rest', xml: SLUR_ACROSS_VISIBLE_REST_MUSICXML },
+    { name: 'slur-across-hidden-rest', xml: SLUR_ACROSS_HIDDEN_REST_MUSICXML },
   ]) {
     it(`${fixture.name}: stripping slur tags produces an identical script except for slurLegatoNext`, () => {
       const withSlurs = parseMusicXmlToScript(fixture.xml);

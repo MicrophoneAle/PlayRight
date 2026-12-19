@@ -326,36 +326,78 @@ function closeSlur(
 }
 
 /**
- * One notice for slurs dropped because their number reopened in the same
- * staff and voice before any stop: the exact slur when there is one, a count
- * and the first measure otherwise (grace-run starts have no main note to cite).
+ * A visible rest in a voice ends every slur still open in that voice. A slur
+ * joins notes, so one still open when its own voice rests has lost its stop
+ * (MuseScore drops it on some cross-staff arpeggios). Left open, the next
+ * unrelated stop with that number in the voice would close it and mark every
+ * note in between legato: clair-de-lune's hidden m59 Db2 slur swallowed a stop
+ * five measures later. Hidden rests (print-object="no") are voice padding, not
+ * engraved silence, and a real phrase can cross one (clair m7-m9), so they do
+ * not count. Retired slurs are dropped, never closed: no legato is invented.
  */
-function reopenedSlurWarnings(
-  reopened: number[][],
+function retireSlursAtRest(
+  openSlurs: Map<string, number[]>,
+  openSlurNumbersByVoice: Map<string, Set<number>>,
+  voiceKey: string,
+  retired: number[][],
+): void {
+  const numbers = openSlurNumbersByVoice.get(voiceKey);
+  if (!numbers) {
+    return;
+  }
+
+  for (const slurNumber of numbers) {
+    const key = slurKeyFor(voiceKey, slurNumber);
+    const members = openSlurs.get(key);
+    if (members !== undefined) {
+      retired.push(members);
+      openSlurs.delete(key);
+    }
+  }
+  openSlurNumbersByVoice.delete(voiceKey);
+}
+
+/**
+ * One notice per way slurs get dropped: the exact slur when there is one, a
+ * count and the first measure otherwise (grace-run starts have no main note to
+ * cite). `why` is the singular and plural reason, e.g. "was reopened in the
+ * same voice before its stop" / "were reopened in the same voice before their stop".
+ */
+function droppedSlurWarnings(
+  dropped: number[][],
   absoluteNotes: Array<{ note: ScriptNote; onset: number; measureNumber: number }>,
+  why: { one: string; many: string },
 ): string[] {
-  if (reopened.length === 0) {
+  if (dropped.length === 0) {
     return [];
   }
 
-  const firsts = reopened
+  const firsts = dropped
     .filter((members) => members.length > 0)
     .map((members) => absoluteNotes[members[0]])
     .sort((a, b) => a.onset - b.onset);
 
-  if (reopened.length === 1) {
+  if (dropped.length === 1) {
     return [
       firsts.length === 1
-        ? `A slur starting at onset ${firsts[0].onset} (measure ${firsts[0].measureNumber}) was reopened in the same voice before its stop; dropped, no legato applied.`
-        : 'A slur start on a grace run was reopened in the same voice before its stop; dropped, no legato applied.',
+        ? `A slur starting at onset ${firsts[0].onset} (measure ${firsts[0].measureNumber}) ${why.one}; dropped, no legato applied.`
+        : `A slur start on a grace run ${why.one}; dropped, no legato applied.`,
     ];
   }
 
   const where = firsts.length > 0 ? ` (first at measure ${firsts[0].measureNumber})` : '';
-  return [
-    `${reopened.length} slurs were reopened in the same voice before their stop${where}; dropped, no legato applied.`,
-  ];
+  return [`${dropped.length} slurs ${why.many}${where}; dropped, no legato applied.`];
 }
+
+const REOPENED_SLUR_REASON = {
+  one: 'was reopened in the same voice before its stop',
+  many: 'were reopened in the same voice before their stop',
+};
+
+const RESTED_SLUR_REASON = {
+  one: 'was still open when its voice rested',
+  many: 'were still open when their voice rested',
+};
 
 /** Slur starts with no matching stop by end of the voice/piece are discarded with a warning, never inventing legato to end-of-piece. */
 function clearDanglingOpenSlurs(
@@ -664,6 +706,7 @@ export class MusicXMLMapper {
     const openSlurNumbersByVoice = new Map<string, Set<number>>();
     const unmatchedTieStops: UnmatchedTieStop[] = [];
     const reopenedSlurs: number[][] = [];
+    const restedSlurs: number[][] = [];
     const warnings: string[] = [];
     const multiStaffPart = partUsesMultipleStaves(elements);
 
@@ -729,6 +772,9 @@ export class MusicXMLMapper {
       );
 
       if (element.isRest) {
+        if (!element.isHidden) {
+          retireSlursAtRest(openSlurs, openSlurNumbersByVoice, voiceStreamKey(element), restedSlurs);
+        }
         currentTime += timeAdvanceForSkippedNote(element, canonicalDivisionsPerQuarter);
         invalidateChordAnchor();
         continue;
@@ -894,7 +940,8 @@ export class MusicXMLMapper {
 
     flushPendingTimeAdvance();
     clearDanglingOpenTies(openTies, absoluteNotes, unmatchedTieStops, warnings);
-    warnings.push(...reopenedSlurWarnings(reopenedSlurs, absoluteNotes));
+    warnings.push(...droppedSlurWarnings(reopenedSlurs, absoluteNotes, REOPENED_SLUR_REASON));
+    warnings.push(...droppedSlurWarnings(restedSlurs, absoluteNotes, RESTED_SLUR_REASON));
     clearDanglingOpenSlurs(openSlurs, absoluteNotes, warnings);
 
     return {

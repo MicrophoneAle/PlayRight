@@ -226,3 +226,36 @@ export const REOPENED_SLUR_MUSICXML = `<?xml version="1.0" encoding="UTF-8"?>
     </measure>
   </part>
 </score-partwise>`;
+
+const restNote = (hidden: boolean) =>
+  `<note${hidden ? ' print-object="no"' : ''}><rest/><duration>1</duration><voice>1</voice></note>`;
+const slurNote = (step: string, mark = '') =>
+  `<note><pitch><step>${step}</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice>${mark ? `<notations>${mark}</notations>` : ''}</note>`;
+
+function slurAcrossRestXml(hiddenRest: boolean): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions></attributes>
+      ${slurNote('C', '<slur type="start" number="1"/>')}${slurNote('D')}${restNote(hiddenRest)}${slurNote('E')}
+    </measure>
+    <measure number="2">
+      ${slurNote('F')}${slurNote('G', '<slur type="stop" number="1"/>')}${slurNote('A')}${slurNote('B')}
+    </measure>
+  </part>
+</score-partwise>`;
+}
+
+/**
+ * clair-de-lune m59-m64 pattern: slur #1 opens on C4, its own stop is lost,
+ * and the voice then RESTS (visible). The later stop on G4 must not graft onto
+ * the stale slur: no legato anywhere, one "still open when its voice rested" notice.
+ */
+export const SLUR_ACROSS_VISIBLE_REST_MUSICXML = slurAcrossRestXml(false);
+
+/**
+ * Same notes, but the rest is print-object="no" voice padding (clair m7-m9):
+ * the slur still pairs C4..G4, so C4 D4 E4 F4 are legato.
+ */
+export const SLUR_ACROSS_HIDDEN_REST_MUSICXML = slurAcrossRestXml(true);

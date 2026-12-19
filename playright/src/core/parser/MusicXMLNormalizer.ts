@@ -33,6 +33,8 @@ export interface NormalizedNote {
   isCue: boolean;
   isUnpitched: boolean;
   isMeasureRest: boolean;
+  /** `print-object="no"`: an invisible filler (often a rest padding out a voice), not engraved music. */
+  isHidden: boolean;
   hasPlayablePitch: boolean;
   timeBeats: number;
   timeBeatType: number;
@@ -582,7 +584,11 @@ function resolveEffectiveAlter(
   return keyAlterForStep(step, measureContext.fifths);
 }
 
-function normalizeNote(rawNote: unknown, measureContext: MeasureContext): NormalizedNote {
+function normalizeNote(
+  rawNote: unknown,
+  measureContext: MeasureContext,
+  isHidden = false,
+): NormalizedNote {
   const note = isRecord(rawNote) ? rawNote : {};
   const pitch = isRecord(note.pitch) ? note.pitch : {};
   const step = toString(pitch.step, '').trim().charAt(0).toUpperCase();
@@ -634,6 +640,7 @@ function normalizeNote(rawNote: unknown, measureContext: MeasureContext): Normal
     isCue,
     isUnpitched,
     isMeasureRest,
+    isHidden,
     hasPlayablePitch,
     timeBeats: measureContext.beats,
     timeBeatType: measureContext.beatType,
@@ -710,8 +717,13 @@ function collectOrderedMeasureElements(
     }
 
     if (tag === 'note' && Array.isArray(child.note)) {
+      const noteAttrs = isRecord(child[':@']) ? child[':@'] : {};
       results.push(
-        normalizeNote(orderedChildrenToRecord(child.note), measureContext),
+        normalizeNote(
+          orderedChildrenToRecord(child.note),
+          measureContext,
+          noteAttrs['@_print-object'] === 'no',
+        ),
       );
       continue;
     }
