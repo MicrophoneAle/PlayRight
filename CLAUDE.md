@@ -93,4 +93,5 @@ PlayRight/
 - **Exclusions:** Do not read or analyze `node_modules/`, `dist/`, large bundled `.musicxml` assets, log dumps, or minified scripts unless the task explicitly requires it.
 - **Brevity:** Omit conversational fluff and lengthy post-code explanations. Let the code speak for itself.
 - **Verification:** After substantive changes, run `npm test` and `npm run build` from `playright/` (not the repo root). For sheet/OSMD sync changes, also `npm run test:e2e`.
+- **CI:** `.github/workflows/ci.yml` runs on every push and PR: install (root + app, as in `vercel.json`), lint, `tsc -b`, `vitest run --maxWorkers=2`, build, E2E. The worker count is pinned because the default runs vitest workers out of memory on constrained machines (use `npx vitest run --maxWorkers=2` locally for the same reason). The fingering gates fail if ML inference falls back to DP (`getMlFingeringFallbackCount`).
 - **Checkpoints:** Stable milestones use annotated git tags (`checkpoint-*`). Update the README Checkpoints table when tagging. The latest is `checkpoint-sheet-e2e` (Playwright OSMD browser E2E for load/highlight/scroll/click/play seek).

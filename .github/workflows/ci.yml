@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: playright
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            playright/package-lock.json
+
+      # Same command as playright/vercel.json: OpenSheetMusicDisplay and
+      # onnxruntime-web are declared in the repo-root package.json.
+      - name: Install (repo root + app)
+        run: npm install --prefix .. && npm install
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npx tsc -b
+
+      # Pinned: the default worker count runs vitest workers out of memory on
+      # constrained machines, which read as flaky tests for several sessions.
+      # Includes the fingering gates (river-flows primary, chase secondary),
+      # which load public/fingering_model.onnx through real onnxruntime-web and
+      # fail if ML inference degrades to the DP fallback.
+      - name: Unit tests
+        run: npx vitest run --maxWorkers=2
+
+      - name: Build
+        run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: E2E
+        run: npm run test:e2e
+
+      - name: Upload Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: playright/test-results
+          if-no-files-found: ignore
+          retention-days: 7

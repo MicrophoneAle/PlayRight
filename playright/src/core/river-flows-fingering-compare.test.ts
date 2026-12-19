@@ -21,7 +21,9 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   disposeFingeringModel,
+  getMlFingeringFallbackCount,
   initFingeringModel,
+  wasFingeringModelInitialized,
 } from './aiFingeringInference.ts';
 import { parseMusicXmlToScript } from './parser/index.ts';
 import {
@@ -238,10 +240,16 @@ describe('river-flows fingering comparison (PRIMARY gate)', () => {
     expect(dp.overall).toBeGreaterThanOrEqual(FLOOR_OVERALL);
 
     await initFingeringModel(modelPath, { force: true });
+    const fallbacksBefore = getMlFingeringFallbackCount();
     const withMl = await predictFingering(script, {
       ...options,
       mlCostWeight: ML_COST_WEIGHT,
     });
+    // A model LOAD failure throws above, but an INFERENCE failure is caught
+    // inside getMLFingerCosts and degrades to pure DP, which passes every
+    // floor in this file. Require a real ML run: model up, zero fallbacks.
+    expect(wasFingeringModelInitialized()).toBe(true);
+    expect(getMlFingeringFallbackCount()).toBe(fallbacksBefore);
     const ml = agreement(withMl, GOLD);
 
     console.log(

@@ -68,6 +68,18 @@ let lastMlFingeringFallbackReason: 'init-failed' | 'no-session' | 'inference-fai
   null;
 /** Dedup key for the console warning, so it warns once per DISTINCT reason per generation, not once per phrase. */
 let lastWarnedReason: string | null = null;
+/**
+ * Every ML fallback this page lifetime, never reset. The last-reason flag
+ * above clears on the next success, so a fallback on some phrases followed by
+ * success on the last one is invisible there; a gate compares this count
+ * before and after its ML pass instead.
+ */
+let mlFingeringFallbackCount = 0;
+
+/** Total ML fallbacks since load (monotonic). See mlFingeringFallbackCount. */
+export function getMlFingeringFallbackCount(): number {
+  return mlFingeringFallbackCount;
+}
 
 /** Non-null when the most recent enabled-ML attempt fell back to pure DP. See notes above. */
 export function getLastMlFingeringFallbackReason(): typeof lastMlFingeringFallbackReason {
@@ -79,6 +91,7 @@ function reportMlFingeringFallback(
   detail: unknown,
 ): void {
   lastMlFingeringFallbackReason = reason;
+  mlFingeringFallbackCount += 1;
   if (lastWarnedReason === reason) {
     return;
   }

@@ -13,7 +13,9 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   disposeFingeringModel,
+  getMlFingeringFallbackCount,
   initFingeringModel,
+  wasFingeringModelInitialized,
 } from './aiFingeringInference.ts';
 import { parseMusicXmlToScript } from './parser/index.ts';
 import {
@@ -118,8 +120,14 @@ describe('chase RH fingering comparison (SECONDARY smoke)', () => {
     expect(dpMatches).toBe(EXPECTED_DP_MATCHES);
 
     await initFingeringModel(modelPath, { force: true });
+    const fallbacksBefore = getMlFingeringFallbackCount();
 
     const withMl = await predictFingering(parsed, options);
+    // A model LOAD failure throws above, but an INFERENCE failure is caught
+    // inside getMLFingerCosts and degrades to pure DP, which passes every
+    // floor in this file. Require a real ML run: model up, zero fallbacks.
+    expect(wasFingeringModelInitialized()).toBe(true);
+    expect(getMlFingeringFallbackCount()).toBe(fallbacksBefore);
     const mlMatches = countMatches(
       rhFingersInTimelineOrder(withMl).slice(0, TARGET_RH.length),
       TARGET_RH,
