@@ -122,13 +122,17 @@ export function getPlayablePracticeNotesForPosition(
 }
 
 /**
- * True when a position has content the user must play. Main positions use
- * the pre-filter practice-note presence, unchanged from pre-Phase-1
- * behavior, where a step search stops on ANY practice note, even one that
- * later turns out unplayable post chord-overflow filtering (existing
- * behavior, not something this phase changes). Grace positions use the playable-note
- * count directly, since an unfingered grace must never become a stuck,
- * un-completable position in the walk.
+ * True when the practice walk stops at a position. Main positions stop on ANY
+ * practice note, including a step whose notes are all unfingered in two-hand
+ * mode: that step needs fingering (positionNeedsFingering), and the engine holds
+ * there with a visible notice and neutral presses rather than skipping it
+ * silently. Grace positions stop only on a playable note, since an unfingered
+ * grace is routinely left to the main step and must never hold the walk.
+ *
+ * Whether a position can be COMPLETED (and so scored) is a separate question:
+ * positionIsPlayable. The two used to be conflated, so a needs-fingering step
+ * stopped the walk, expected nothing, could never complete, and scored every
+ * press wrong.
  */
 export function positionHasRequiredPracticeNotes(
   script: PlaybackScript,
@@ -142,6 +146,39 @@ export function positionHasRequiredPracticeNotes(
 
   return (
     getPlayablePracticeNotesForPosition(script, position, engineMode, activeHand).length > 0
+  );
+}
+
+/**
+ * True when the position has a note the user can press, so it can complete and
+ * be scored. In two-hand mode presses match by finger, so unfingered notes do
+ * not count.
+ */
+export function positionIsPlayable(
+  script: PlaybackScript,
+  position: PracticePosition,
+  engineMode: EngineMode,
+  activeHand: Hand,
+): boolean {
+  return getPlayablePracticeNotesForPosition(script, position, engineMode, activeHand).length > 0;
+}
+
+/**
+ * True when the walk stops at a position that cannot be played until it is
+ * fingered: two-hand mode, practice notes present, none with a finger. The
+ * realistic trigger is a score with no engraved fingerings and auto-fingering
+ * off. Nothing here was asked for by finger, so no press on it is ever wrong.
+ */
+export function positionNeedsFingering(
+  script: PlaybackScript,
+  position: PracticePosition,
+  engineMode: EngineMode,
+  activeHand: Hand,
+): boolean {
+  return (
+    engineMode === 'two-hand' &&
+    positionHasRequiredPracticeNotes(script, position, engineMode, activeHand) &&
+    !positionIsPlayable(script, position, engineMode, activeHand)
   );
 }
 

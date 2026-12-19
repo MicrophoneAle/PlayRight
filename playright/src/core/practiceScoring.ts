@@ -1,7 +1,7 @@
 import type { EngineMode, Hand, PlaybackScript, ScriptNote } from '../types/index.ts';
 import {
   buildPracticePositions,
-  positionHasRequiredPracticeNotes,
+  positionIsPlayable,
 } from './practiceSteps.ts';
 import type { FingerMapping } from './twoHandMapping.ts';
 
@@ -161,7 +161,8 @@ export function practicePositionIndexFromCursor(
  * Scoreable positions for the active mode/hand. Deliberately NOT
  * buildPracticePositions(script).length: in one-hand mode most positions belong
  * to the other hand and can never be scored, and an unfingered grace is not a
- * required position either.
+ * required position either. A two-hand step whose notes are all unfingered is
+ * not scoreable: it cannot be completed until it is fingered.
  */
 export function countScoreablePracticePositions(
   script: PlaybackScript,
@@ -169,7 +170,7 @@ export function countScoreablePracticePositions(
   activeHand: Hand,
 ): number {
   return buildPracticePositions(script).filter((position) =>
-    positionHasRequiredPracticeNotes(script, position, engineMode, activeHand),
+    positionIsPlayable(script, position, engineMode, activeHand),
   ).length;
 }
 

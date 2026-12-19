@@ -7,7 +7,7 @@ import {
   countPracticeSteps,
 } from '../core/practiceSteps.ts';
 import { playbackEngine } from '../core/PlaybackEngine.ts';
-import { useEngineStore } from '../store/useEngineStore.ts';
+import { selectPracticeNeedsFingering, useEngineStore } from '../store/useEngineStore.ts';
 
 /**
  * OpenSheetMusicDisplay is ~1.25MB raw / 320KB gzip - 45% of the app bundle -
@@ -37,6 +37,7 @@ export function Dashboard() {
   const engineMode = useEngineStore((state) => state.engineMode);
   const activeHand = useEngineStore((state) => state.activeHand);
   const headerCollapsed = useEngineStore((state) => state.headerCollapsed);
+  const needsFingering = useEngineStore(selectPracticeNeedsFingering);
 
   useLayoutEffect(() => {
     requestAnimationFrame(() => {
@@ -93,6 +94,17 @@ export function Dashboard() {
                         }`}
                     {playMode ? null : <PracticeScoreStatus />}
                   </p>
+                  {needsFingering ? (
+                    <p
+                      role="status"
+                      data-testid="practice-needs-fingering"
+                      className="text-xs leading-tight text-amber-300"
+                    >
+                      This step has no fingerings, so two-hand practice cannot match a
+                      key to it. Turn on Auto-fingering in Settings, add fingerings in
+                      Program mode, or switch to one-hand practice.
+                    </p>
+                  ) : null}
                 </>
               ) : null}
             </div>

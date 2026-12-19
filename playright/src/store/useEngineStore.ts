@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { positionNeedsFingering } from '../core/practiceSteps.ts';
 import { getLastMlFingeringFallbackReason } from '../core/aiFingeringInference.ts';
 import { applyFingeringSettings, prepareScriptWithFingering } from '../core/fingeringPredictor.ts';
 import { parseMusicXmlToScript } from '../core/parser/index.ts';
@@ -1312,3 +1313,32 @@ export const selectIsPracticeActive = (state: EngineState): boolean =>
  */
 export const selectInputBlocked = (state: EngineState): boolean =>
   state.blockingOverlayCount > 0;
+
+/**
+ * True when two-hand practice is parked on a step whose notes have no fingers
+ * (auto-fingering off, no engraved fingerings). Derived on every read from the
+ * walk position, so the notice cannot go stale: re-fingering the script (turning
+ * auto-fingering on) reloads the step and clears it. Not shown in play mode or
+ * program mode, where fingers are not what the user is pressing.
+ */
+export const selectPracticeNeedsFingering = (state: EngineState): boolean => {
+  const { script, currentStepIndex, practiceGraceCursor, engineMode, activeHand } = state;
+  if (
+    !script ||
+    state.playMode ||
+    state.fingeringMode === 'program' ||
+    currentStepIndex < 0 ||
+    currentStepIndex >= script.length
+  ) {
+    return false;
+  }
+
+  return positionNeedsFingering(
+    script,
+    practiceGraceCursor === null
+      ? { kind: 'main', stepIndex: currentStepIndex }
+      : { kind: 'grace', stepIndex: currentStepIndex, graceIndex: practiceGraceCursor },
+    engineMode,
+    activeHand,
+  );
+};

@@ -5,6 +5,7 @@ import {
   getExpectedNoteForFingerAtPosition,
   getPlayablePracticeNotesForPosition,
   positionHasRequiredPracticeNotes,
+  positionNeedsFingering,
   stepHasAnyPracticeContent,
 } from './practiceSteps.ts';
 import {
@@ -246,6 +247,13 @@ export class PracticeEngine {
       mapping.finger,
     );
     if (expected === null) {
+      // Nothing here has a finger (auto-fingering off, no engraved fingerings):
+      // the walk holds with a "needs fingering" notice, and since no finger was
+      // ever asked for, no press can be wrong. Stay silent and unscored.
+      if (positionNeedsFingering(script, position, useEngineStore.getState().engineMode, useEngineStore.getState().activeHand)) {
+        return;
+      }
+
       // One of the ten mapped finger keys with no note at this position: a
       // wrong note. Unmapped keys (space, enter, arrows, any other shortcut)
       // never reach here at all - InputManager only emits a FingerMapping for
