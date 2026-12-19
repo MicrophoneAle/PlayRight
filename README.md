@@ -231,7 +231,9 @@ playright/
 
 ## Deployment
 
-The Vercel project root directory is `playright/`. Ensure environment variables are set in the Vercel project settings. OpenSheetMusicDisplay is declared in the parent `package.json`, so install dependencies at the repo root before deploying if your CI does not do so automatically.
+The Vercel project root directory is `playright/`. Ensure environment variables are set in the Vercel project settings. OpenSheetMusicDisplay and onnxruntime-web are declared in the parent `package.json`, so the install must cover both packages: `playright/vercel.json` commits that (`npm install --prefix .. && npm install`, then `npm run build`), so a fresh clone and the deploy run the same steps. It overrides any install/build command set in the Vercel dashboard.
+
+In dev, `vite.config.ts` allows the onnxruntime-web `dist` folder through `server.fs.allow`: it lives in the repo-root `node_modules`, outside the app root, and without the allowance `npm run dev` answers its WASM with 403 and ML fingering silently falls back to rule-based costs.
 
 ## Roadmap
 

@@ -61,7 +61,7 @@ PlayRight/
 - **Modals gate input structurally:** Render every modal through `components/ModalOverlay.tsx`. While mounted, it registers in `blockingOverlayCount`, and every keyboard input path checks only `selectInputBlocked`. Never gate on per-modal `*Open` flags. `modalOverlay.guard.test.ts` fails on any hand-rolled `aria-modal` or `fixed inset-0` backdrop.
 - **Edit mode removed:** Fingering capture is program mode only. Do not reintroduce a separate edit mode without explicit request.
 - **Cross-hand crossovers:** Persist as `{ finger, physicalHand }` on `onset:notatedHand:midi` via `manual_fingerings`. Legacy `manualHandOverrides` localStorage is migrated on score load (`manualHandOverrideMigration.ts`) and no longer rewrites `note.hand`.
-- **Deploy layout:** Vercel project root is `playright/`. OpenSheetMusicDisplay lives in the **repo root** `package.json`, so CI/deploy must install root deps before building the app.
+- **Deploy layout:** Vercel project root is `playright/`. OpenSheetMusicDisplay and onnxruntime-web live in the **repo root** `package.json`, so CI/deploy must install root deps before building the app. The install/build commands are committed in `playright/vercel.json`. `vite.config.ts` allows the ORT `dist` folder in `server.fs.allow`, or dev 403s the WASM and ML fingering silently falls back to DP.
 - **Style / lint:**
   - TypeScript is strict. Use `.ts` / `.tsx` import extensions (e.g. `'../core/foo.ts'`).
   - Functional React components, with hooks for side effects.

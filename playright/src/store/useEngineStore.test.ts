@@ -3,6 +3,7 @@ import type { PlaybackScript } from '../types/index.ts';
 import {
   HAND_SPAN_PRESETS,
   selectIsPracticeActive,
+  showLoadedPieceWarnings,
   surfaceMlFingeringFallbackWarning,
   useEngineStore,
 } from './useEngineStore.ts';
@@ -278,6 +279,15 @@ describe('surfaceMlFingeringFallbackWarning', () => {
 
   const MESSAGE =
     'Auto-fingering AI model failed to load - using rule-based fingering instead.';
+
+  it('keeps the notice when a piece opens: parse warnings are set first, then the notice', () => {
+    // Regression: the open paths surfaced the notice and then replaced the
+    // whole list with the parse warnings, erasing it on every open.
+    useEngineStore.setState({ parseWarnings: ['previous piece notice'] });
+    mockGetLastMlFingeringFallbackReason.mockReturnValue('init-failed');
+    showLoadedPieceWarnings(['new piece notice'], true);
+    expect(useEngineStore.getState().parseWarnings).toEqual(['new piece notice', MESSAGE]);
+  });
 
   it('does nothing when auto-fingering was not requested this call, even if ML previously failed', () => {
     mockGetLastMlFingeringFallbackReason.mockReturnValue('init-failed');

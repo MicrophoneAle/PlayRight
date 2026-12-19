@@ -268,6 +268,20 @@ export function surfaceMlFingeringFallbackWarning(autoFingeringWasRequested: boo
   }
 }
 
+/**
+ * Publish a freshly opened piece's parse warnings, then the ML fallback notice.
+ * Order matters: setParseWarnings replaces the whole list, and the open paths
+ * used to surface the notice first, so it was erased on every piece open and
+ * the dev-only ONNX 403 went unnoticed (only a console.warn survived).
+ */
+export function showLoadedPieceWarnings(
+  warnings: string[],
+  autoFingeringWasRequested: boolean,
+): void {
+  useEngineStore.getState().actions.setParseWarnings(warnings);
+  surfaceMlFingeringFallbackWarning(autoFingeringWasRequested);
+}
+
 async function reprocessScriptFromRaw(
   rawXml: string | null,
   manualFingerings: ManualFingeringMap,

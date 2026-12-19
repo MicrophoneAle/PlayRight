@@ -10,7 +10,7 @@ import { playbackEngine } from '../core/PlaybackEngine.ts';
 import { readMusicXmlFromFile, titleFromFileName } from '../core/readScoreFile.ts';
 import { fetchPublicScoreLibrary, fetchScoreById, fetchScoreLibrary, saveScoreToLibrary, updateScoreManualFingerings } from '../core/scoreLibrary.ts';
 import { isSupabaseConfigured } from '../core/supabaseClient.ts';
-import { useEngineStore, surfaceMlFingeringFallbackWarning, type HandSpanPreset, type ShiftMode, type SheetScrollMode, HAND_SPAN_PRESETS, TEMPO_FACTOR_MIN, TEMPO_FACTOR_MAX, TEMPO_FACTOR_STEP } from '../store/useEngineStore.ts';
+import { useEngineStore, showLoadedPieceWarnings, type HandSpanPreset, type ShiftMode, type SheetScrollMode, HAND_SPAN_PRESETS, TEMPO_FACTOR_MIN, TEMPO_FACTOR_MAX, TEMPO_FACTOR_STEP } from '../store/useEngineStore.ts';
 import type { FingeringMode, Hand, ManualFingeringMap, PlaybackScript, ScoreTiming } from '../types/index.ts';
 import { computeAnchorDropdownPosition, SETTINGS_PANEL_WIDTH } from '../core/anchorDropdownPosition.ts';
 import { SHIFT_MODE_LABELS } from '../core/shiftMode.ts';
@@ -106,7 +106,6 @@ export function Lid() {
       state.overrideScoreFingerings,
       scoreTiming,
     );
-    surfaceMlFingeringFallbackWarning(state.autoFingering);
 
     return { script: prepared, manualFingerings: migratedFingerings };
   };
@@ -530,7 +529,7 @@ export function Lid() {
           scoreId,
           manualFingerings,
         }, scoreTiming, playbackOrder);
-        setParseWarnings(warnings);
+        showLoadedPieceWarnings(warnings, useEngineStore.getState().autoFingering);
 
         console.log('🎉 PARSE SUCCESS! Final PlaybackScript:', loadedScript);
       } catch (error) {
@@ -564,7 +563,7 @@ export function Lid() {
         scoreId: persistScoreId,
         manualFingerings,
       }, scoreTiming, playbackOrder);
-      setParseWarnings(warnings);
+      showLoadedPieceWarnings(warnings, useEngineStore.getState().autoFingering);
     } catch (error) {
       console.error('🚨 PARSE FAILED:', error);
       setParseWarnings(['Failed to load piece: ' + (error as Error).message]);

@@ -1,10 +1,28 @@
+import { createRequire } from 'node:module'
+import { dirname } from 'node:path'
+import { searchForWorkspaceRoot } from 'vite'
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
+// onnxruntime-web is declared in the repo-root package.json, so it installs to
+// ../node_modules, outside this app's root. The dev server pre-bundles its JS
+// into .vite/deps, but ORT fetches its WASM next to the original package via
+// /@fs/, which server.fs.strict answers with 403. ML fingering then silently
+// fell back to pure DP under `npm run dev` while the deploy (a build, which has
+// no fs guard) ran the model. Allow exactly the ORT dist folder, wherever it is
+// installed, on top of Vite's default workspace root.
+const require = createRequire(import.meta.url)
+const onnxRuntimeDistDir = dirname(require.resolve('onnxruntime-web/ort-wasm-simd-threaded.jsep.wasm'))
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  server: {
+    fs: {
+      allow: [searchForWorkspaceRoot(process.cwd()), onnxRuntimeDistDir],
+    },
+  },
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],
