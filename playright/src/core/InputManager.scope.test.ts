@@ -64,13 +64,14 @@ describe('getDynamicKeyMap fixed keyboard rows', () => {
     }
   });
 
-  it('uses Tab instead of Q when Caps Lock sits directly left of A', () => {
+  it('leaves the black note between Shift and Caps Lock without a key (Tab is not a piano key)', () => {
     const map = getDynamicKeyMap(60);
 
     expect(map.KeyA).toBe(60);
     expect(map.ShiftLeft).toBe(57);
     expect(map.CapsLock).toBe(59);
-    expect(map.Tab).toBe(58);
+    expect(map.Tab).toBeUndefined();
+    expect(Object.values(map)).not.toContain(58);
     expect(map.KeyQ).toBeUndefined();
     expect(map.KeyW).toBe(getBlackBetween(map.KeyA!, map.KeyS!));
   });
@@ -92,7 +93,7 @@ describe('getDynamicKeyMap fixed keyboard rows', () => {
     expect(map.CapsLock).toBe(67);
     expect(map.KeyA).toBe(69);
     expect(getBlackBetween(map.CapsLock!, map.KeyA!)).toBe(map.KeyQ);
-    expect(map.Tab).toBe(66);
+    expect(map.Tab).toBeUndefined();
   });
 
   it('extends Semicolon and Quote when only nine whites fit in the core scope', () => {
@@ -108,7 +109,6 @@ describe('getDynamicKeyMap fixed keyboard rows', () => {
     const map = getDynamicKeyMap(60);
 
     expect(map.Quote).toBe(77);
-    expect(map.Tab).toBe(58);
   });
 
   it('places each core black between its neighboring whites when possible', () => {
@@ -141,11 +141,11 @@ describe('getDynamicKeyMap fixed keyboard rows', () => {
     }
   });
 
-  it('anchors low extensions from Tab and Caps Lock at default scope', () => {
+  it('anchors low extensions on Shift and Caps Lock at default scope', () => {
     const map = getDynamicKeyMap(60);
 
     expect(map.ShiftLeft).toBe(57);
-    expect(map.Tab).toBe(58);
+    expect(map.Tab).toBeUndefined();
     expect(map.CapsLock).toBe(59);
     expect(map.Quote).toBe(77);
     expect(map.BracketRight).toBe(78);
@@ -166,12 +166,12 @@ describe('getDynamicKeyMap fixed keyboard rows', () => {
     expect(isMidiInDisplayScope(56, 60)).toBe(false);
   });
 
-  it('shows Tab and ] only when their mapped notes are inside the display scope', () => {
+  it('shows ] only when its mapped note is inside the display scope', () => {
     const atDefault = getScopeKeyMap(60);
     const shifted = getScopeKeyMap(66);
 
     expect(atDefault.ShiftLeft).toBe(57);
-    expect(atDefault.Tab).toBe(58);
+    expect(atDefault.Tab).toBeUndefined();
     expect(atDefault.CapsLock).toBe(59);
     expect(atDefault.BracketRight).toBe(78);
 
@@ -196,7 +196,7 @@ describe('getDynamicKeyMap fixed keyboard rows', () => {
   it('never assigns white notes to the top row', () => {
     const map = getDynamicKeyMap(60);
 
-    for (const code of [...CORE_BLACK_CODES, 'Tab', 'BracketRight'] as const) {
+    for (const code of [...CORE_BLACK_CODES, 'BracketRight'] as const) {
       const midi = map[code];
       if (midi === undefined) {
         continue;
@@ -221,10 +221,10 @@ describe('getDynamicKeyMap fixed keyboard rows', () => {
     expect(Object.keys(scoped).length).toBeGreaterThan(0);
   });
 
-  it('omits Q but keeps Tab when Caps Lock is directly left of A at scope 60', () => {
+  it('omits Q and Tab when Caps Lock is directly left of A at scope 60', () => {
     const scoped = getScopeKeyMap(60);
 
-    expect(scoped.Tab).toBe(58);
+    expect(scoped.Tab).toBeUndefined();
     expect(scoped.CapsLock).toBe(59);
     expect(scoped.KeyQ).toBeUndefined();
   });
@@ -260,7 +260,7 @@ describe('semitone scope shift', () => {
       expect([1, 3, 6, 8, 10].includes(midi % 12)).toBe(false);
     }
 
-    for (const code of [...CORE_BLACK_CODES, 'Tab', 'BracketRight'] as const) {
+    for (const code of [...CORE_BLACK_CODES, 'BracketRight'] as const) {
       const midi = map[code];
       if (midi === undefined) {
         continue;

@@ -94,11 +94,15 @@ describe('alignScopeToMidis', () => {
     expect(midisFitScopeKeyMap([59], 60, 0)).toBe(true);
   });
 
-  it('keeps low extension notes playable without a soft core recenter', () => {
+  it('shifts one semitone for the black note Tab used to reach, landing it on Q', () => {
+    // Bb3 sits between Shift and Caps Lock at scope 60. Tab is no longer a
+    // piano key (it is the web's navigation key), so 60 cannot play it.
+    expect(midisFitScopeKeyMap([58], 60, 0)).toBe(false);
+
     alignScopeToMidis([58]);
 
-    expect(useEngineStore.getState().scopeStartMidi).toBe(60);
-    expect(midisFitScopeKeyMap([58], 60, 0)).toBe(true);
+    expect(useEngineStore.getState().scopeStartMidi).toBe(59);
+    expect(midisFitScopeKeyMap([58], 59, 0)).toBe(true);
   });
 
   it('uses extension keys when the interval is wider than the core', () => {

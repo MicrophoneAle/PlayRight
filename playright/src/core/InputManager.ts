@@ -1,4 +1,8 @@
 import type { AudioEngine } from './AudioEngine.ts';
+import {
+  installFocusOriginTracking,
+  keyboardBelongsToFocusedControl,
+} from './focusedControlInput.ts';
 import { practiceEngine } from './PracticeEngine.ts';
 import { selectInputBlocked, useEngineStore } from '../store/useEngineStore.ts';
 import {
@@ -7,10 +11,13 @@ import {
 } from './twoHandMapping.ts';
 
 export const SCOPE_SIZE = 17;
-/** Semitones below scopeStart shown in the display window (Shift through Tab). */
+/**
+ * Semitones below scopeStart shown in the display window (Shift through Caps Lock).
+ * Tab is deliberately not a piano key: it is the web's primary navigation key, so
+ * the black note between Shift and Caps Lock shows in the window without a key
+ * (scope alignment shifts the window when a passage needs it).
+ */
 export const LOW_EXTENSION_OFFSET = 3;
-/** Fallback Tab slot when not derived from Caps Lock. */
-export const TAB_SLOT_OFFSET = 2;
 /** Semitones above scopeEnd reserved for Quote (white). */
 export const HIGH_EXTENSION_OFFSET = 1;
 /** Semitones above scopeEnd reserved for ] (black). */
@@ -50,7 +57,6 @@ export const CORE_BLACK_PHYSICALS = [
 
 export const EXTENSION_PHYSICALS = [
   'ShiftLeft',
-  'Tab',
   'CapsLock',
   'Quote',
   'BracketRight',
@@ -89,7 +95,6 @@ export function isWhiteRowCode(code: string): boolean {
 export function isBlackRowCode(code: string): boolean {
   return (
     (CORE_BLACK_PHYSICALS as readonly string[]).includes(code) ||
-    code === 'Tab' ||
     code === 'BracketRight'
   );
 }
@@ -163,16 +168,6 @@ function assignLowExtensions(map: Record<string, number>, scopeStart: number): v
     const qMidi = getBlackBetween(capsSeed, map.KeyA);
     if (qMidi !== null) {
       map.KeyQ = qMidi;
-
-      const tabMidi = findBlackLeftOf(capsSeed);
-      if (tabMidi !== null && tabMidi !== map.KeyQ) {
-        map.Tab = tabMidi;
-      }
-    } else {
-      const tabMidi = findBlackLeftOf(map.KeyA);
-      if (tabMidi !== null && tabMidi < map.KeyA) {
-        map.Tab = tabMidi;
-      }
     }
 
     assignShiftLeft(map);
@@ -189,25 +184,7 @@ function assignLowExtensions(map: Record<string, number>, scopeStart: number): v
       map.CapsLock = capsMidi;
     }
 
-    if (map.CapsLock !== undefined) {
-      const tabMidi = findBlackLeftOf(map.CapsLock);
-      if (tabMidi !== null && tabMidi !== map.KeyQ) {
-        map.Tab = tabMidi;
-      }
-    }
-
     assignShiftLeft(map);
-  }
-
-  const tabSlot = scopeStart - TAB_SLOT_OFFSET;
-  if (
-    map.Tab === undefined &&
-    tabSlot >= PIANO_START_MIDI &&
-    isBlackKey(tabSlot) &&
-    tabSlot < (map.CapsLock ?? map.KeyA) &&
-    tabSlot !== map.KeyQ
-  ) {
-    map.Tab = tabSlot;
   }
 }
 
@@ -506,10 +483,6 @@ export function resolveNoteMidiFromKeyboard(
     return keyMap.BracketRight;
   }
 
-  if (event.key === 'Tab') {
-    return keyMap.Tab;
-  }
-
   if (event.code === 'CapsLock' || event.key === 'CapsLock') {
     return keyMap.CapsLock;
   }
@@ -558,6 +531,7 @@ export class InputManager {
     this.onFingerPress = options.onFingerPress;
     this.onFingerRelease = options.onFingerRelease;
     practiceEngine.attachAudioEngine(audioEngine);
+    installFocusOriginTracking();
     window.addEventListener('keydown', this.handleKeyDown, { capture: true });
     window.addEventListener('keyup', this.handleKeyUp, { capture: true });
 
@@ -623,6 +597,11 @@ export class InputManager {
     // An open modal owns the keyboard: no notes, fingers, or preventDefault
     // (so the dialog's own Tab/Space/Enter/select handling keeps working).
     if (selectInputBlocked(state)) {
+      return;
+    }
+
+    // A focused control (select, slider, keyboard-focused button) owns the key.
+    if (keyboardBelongsToFocusedControl(event)) {
       return;
     }
 
@@ -699,8 +678,12 @@ export class InputManager {
       return;
     }
 
+    // A note pressed on the page and released after focus moved into a control
+    // must still stop, so releases run regardless; only the default is spared.
+    const ownedByControl = keyboardBelongsToFocusedControl(event);
+
     if (state.playMode) {
-      if (this.isBlockedPracticeKey(event)) {
+      if (!ownedByControl && this.isBlockedPracticeKey(event)) {
         event.preventDefault();
       }
 
@@ -722,12 +705,16 @@ export class InputManager {
 
         this.heldFingerMappings.delete(event.code);
         this.releaseFinger(mapping);
-        event.preventDefault();
+        if (!ownedByControl) {
+          event.preventDefault();
+        }
         return;
       }
 
       if (this.isOneHandNoteKeyCode(event.code)) {
-        event.preventDefault();
+        if (!ownedByControl) {
+          event.preventDefault();
+        }
         return;
       }
     }
@@ -736,7 +723,9 @@ export class InputManager {
       return;
     }
 
-    event.preventDefault();
+    if (!ownedByControl) {
+      event.preventDefault();
+    }
 
     const attackedMidi = this.heldNoteMidis.get(event.code);
     this.activePhysicalKeys.delete(event.code);

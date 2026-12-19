@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { keyboardBelongsToFocusedControl } from '../core/focusedControlInput.ts';
 import { useAuth } from '@clerk/react';
 import {
   getLabelForKeyMapMidi,
@@ -549,7 +550,11 @@ export function PianoKeyboard() {
   useEffect(() => {
     if (isTwoHand) {
       const handleKeyDown = (event: KeyboardEvent) => {
-        if (event.repeat || selectInputBlocked(useEngineStore.getState())) {
+        if (
+          event.repeat ||
+          selectInputBlocked(useEngineStore.getState()) ||
+          keyboardBelongsToFocusedControl(event)
+        ) {
           return;
         }
 
@@ -617,7 +622,8 @@ export function PianoKeyboard() {
     setActiveTwoHandFingers(new Set());
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (selectInputBlocked(useEngineStore.getState())) {
+      // A focused control owns the key: arrows move a slider or select, not the scope.
+      if (selectInputBlocked(useEngineStore.getState()) || keyboardBelongsToFocusedControl(event)) {
         return;
       }
 
