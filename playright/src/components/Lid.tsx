@@ -262,6 +262,13 @@ export function Lid() {
             onChange={(event) => setTempoFactor(Number(event.target.value))}
             className="w-full accent-violet-600"
           />
+          {/* General advice, not a detected condition: AudioContext.outputLatency
+              cannot see Bluetooth codec and radio delay (it reads lower than
+              laptop speakers on Chrome/Windows), so this stays a static note. */}
+          <p className="text-[10px] leading-snug text-zinc-500">
+            Bluetooth headphones add noticeable delay between pressing a key and
+            hearing it; a wired connection or the built-in speakers will feel tighter.
+          </p>
         </div>
         <div className="flex flex-col gap-2">
           <span className="text-xs text-zinc-400">Fingering mode</span>

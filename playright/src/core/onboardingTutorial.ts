@@ -111,7 +111,7 @@ export const ONBOARDING_PAGES: readonly OnboardingPage[] = [
     eyebrow: 'Playthrough',
     title: 'Plug and Play',
     body:
-      'Hit the play button to start your piece and control the playthrough with pause and restart.',
+      'Hit the play button to start your piece and control the playthrough with pause and restart. For the tightest response, use wired headphones or the built-in speakers; Bluetooth adds delay.',
     images: [
       {
         src: scoreViewAndStart,
