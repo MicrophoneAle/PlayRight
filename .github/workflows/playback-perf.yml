@@ -1,0 +1,165 @@
+name: Playback perf
+
+# Compares note timing between two versions of the app. The push trigger exists because the
+# manual button only appears once this file is on main.
+on:
+  workflow_dispatch:
+    inputs:
+      old_ref:
+        description: Old commit or branch
+        default: 627501f
+      new_ref:
+        description: New commit or branch
+        default: ddae4a3
+      score:
+        description: File name in playright/src/assets
+        default: love-live-sunshine-water-blue-new-world-misc-cartoons.mxl
+      slowdown:
+        description: CPU slowdown for the slow job
+        default: '2'
+  push:
+    branches: ['perf/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playback-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OLD_REF: ${{ inputs.old_ref || '627501f' }}
+  NEW_REF: ${{ inputs.new_ref || 'ddae4a3' }}
+  PERF_SCORE: ${{ inputs.score || 'love-live-sunshine-water-blue-new-world-misc-cartoons.mxl' }}
+  PERF_SLOWDOWN: ${{ inputs.slowdown || '2' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: playright
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VITE_E2E: '1'
+      VITE_E2E_AUDIO: '1'
+      VITE_CLERK_PUBLISHABLE_KEY: pk_test_e2e_placeholder
+      VITE_SUPABASE_URL: http://127.0.0.1:54321
+      VITE_SUPABASE_ANON_KEY: e2e-anon-key
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            playright/package-lock.json
+      - name: Build both versions
+        run: |
+          mkdir -p "$RUNNER_TEMP/builds"
+          build() {
+            local version=$1 ref=$2 sha
+            sha=$(git rev-parse --verify --quiet --end-of-options "$ref^{commit}" ||
+              git rev-parse --verify --end-of-options "origin/$ref^{commit}")
+            git worktree add --detach "$RUNNER_TEMP/$version" "$sha"
+            (cd "$RUNNER_TEMP/$version/playright" && npm install --prefix .. && npm install && npm run build)
+            cp -r "$RUNNER_TEMP/$version/playright/dist" "$RUNNER_TEMP/builds/$version"
+            echo "$sha" > "$RUNNER_TEMP/$version.sha"
+          }
+          build old "$OLD_REF"
+          build new "$NEW_REF"
+          printf '{"old":"%s","new":"%s"}\n' "$(cat "$RUNNER_TEMP/old.sha")" "$(cat "$RUNNER_TEMP/new.sha")" |
+            tee "$RUNNER_TEMP/builds/refs.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: builds
+          path: ${{ runner.temp }}/builds
+          if-no-files-found: error
+          retention-days: 14
+
+  # Zero late notes with no audio running would be a false pass, so prove audio runs first.
+  validity:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PERF_JOB: validity
+      PLAY_MINUTES: '6'
+    steps: &play-steps
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            playright/package-lock.json
+      - name: Install (repo root + app)
+        run: npm install --prefix .. && npm install
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - uses: actions/download-artifact@v8
+        with:
+          name: builds
+          path: ${{ runner.temp }}/builds
+      - name: Play
+        # Shorter than every job limit, so the upload below still runs after a hang.
+        timeout-minutes: ${{ fromJSON(env.PLAY_MINUTES) }}
+        run: node scripts/playback-perf/run-job.mjs "$PERF_JOB" "$RUNNER_TEMP/builds" "$RUNNER_TEMP/results"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: results-${{ env.PERF_JOB }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: warn
+          retention-days: 30
+
+  # Old and new share a runner within each pair, because runners differ in speed.
+  normal:
+    needs: validity
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [normal-1, normal-2, normal-3]
+    env:
+      PERF_JOB: ${{ matrix.job }}
+      PLAY_MINUTES: '35'
+    steps: *play-steps
+
+  slow:
+    needs: validity
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    env:
+      PERF_JOB: slow
+      PLAY_MINUTES: '95'
+    steps: *play-steps
+
+  summary:
+    needs: [build, validity, normal, slow]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: results-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+      - name: Write summary
+        run: |
+          set -o pipefail
+          node scripts/playback-perf/summary.mjs "$RUNNER_TEMP/results" | tee -a "$GITHUB_STEP_SUMMARY"
