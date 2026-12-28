@@ -246,26 +246,23 @@ export const PLAYBACK_MARCATO_DURATION_RATIO = 0.7;
 export const PLAYBACK_FERMATA_MAX_EXTENSION_QUARTERS = 8;
 
 /**
- * The most a sustain pedal may lengthen a note past its own release, in seconds
- * at the notated tempo. A pedaled note rings toward the lift, the way a real
- * pedal sustains, but at most this much longer: holding every note until the lift
- * piles up concurrent voices under a long span, which is what caused the audio
- * cutout bug.
- *
- * Seconds, not beats, because the ear judges the extension against the
- * sampler's fixed 0.45s release tail (AudioEngine SAMPLE_RELEASE_SECONDS): the
- * old proportional model (1.75x the note's own length) gave a median 54-197ms
- * extension on the pedal fixtures, mostly hidden under that tail. 0.75s was
- * chosen by measurement: it raises peak concurrent voices by 0-4 on the real
- * fixtures (PlaybackEngine.pedal.test.ts pins them) and showed no cutouts and no
- * voice leak in a real-Sampler play-mode stress run at 1x and 2x CPU.
+ * Sampler release tail in seconds: how long a voice keeps sounding, fading, after
+ * its release. AudioEngine sets it, and the voice budget has to count it.
  */
-export const PLAYBACK_PEDAL_SUSTAIN_MAX_SECONDS = 0.75;
+export const PLAYBACK_RELEASE_TAIL_SECONDS = 0.45;
 
-/** PLAYBACK_PEDAL_SUSTAIN_MAX_SECONDS as quarter notes at `bpm`. */
-export function pedalSustainCapQuarters(bpm: number): number {
-  return (PLAYBACK_PEDAL_SUSTAIN_MAX_SECONDS * bpm) / 60;
-}
+/**
+ * Most voices play mode lets the sustain pedal keep sounding at once, release
+ * tails included. Pedaled notes ring to the lift, and only where that would
+ * pass this are the oldest of them let go early (pedalVoicePlan.ts): unbounded
+ * pile-up under a long span is what caused the audio cutout bug.
+ *
+ * 29 is the highest peak already pinned on a real score (love-live, in
+ * PlaybackEngine.pedal.test.ts), a level that ran a real-Sampler stress test at
+ * 1x and 2x CPU without cutouts. No bundled score needs more than 22 voices for
+ * its written notes alone, so 29 leaves room for the pedal.
+ */
+export const PLAYBACK_VOICE_BUDGET = 29;
 
 export interface PlaybackDurationOptions {
   /** Play through the full written length (no pre-release gap). */
@@ -1245,50 +1242,41 @@ function pedalSpanStrictlyContaining(
 }
 
 /**
- * Sounded play-mode duration with the sustain pedal applied on top of every
- * other duration effect (`baseQuarters` is the fully resolved, unpedaled
- * value). If the pedal is down when the key is released (attack + base), the
- * sound rings on toward the lift, ending at the earliest of:
- *  - the pedal lift (span end), so no note outlasts the release,
+ * Where the sustain pedal lets a note ring to, in document divisions, or null
+ * when the pedal does not extend it. `baseQuarters` is the fully resolved,
+ * unpedaled duration. If the pedal is down when the key is released (attack +
+ * base), the note rings until the earlier of:
+ *  - the pedal lift (span end), and
  *  - the next attack of the same pitch minus the minimum articulation gap,
  *    because the sampler layers a second voice under a re-strike rather than
- *    re-triggering, which would blur repeated notes into one, and
- *  - the release plus `maxExtensionQuarters` (pedalSustainCapQuarters at the
- *    note's tempo), which bounds voice lifetime.
- * The extension does not scale with the note's own length: a pedal sustains for
- * the time left until the lift, so a short note under the pedal rings as long as
- * a long one. Never shorter than `baseQuarters`. A key released exactly at a
- * change or lift is damped by it, so it gets no extension: that is what keeps a
- * pedal change from smearing one harmony into the next.
+ *    re-triggering, which would blur repeated notes into one.
+ * There is no time limit: the sample's own decay is the fade. A key released
+ * exactly at a change or lift is damped by it, so it gets no extension: that is
+ * what keeps a pedal change from smearing one harmony into the next.
  */
-export function pedalSustainedQuarterNotes(
+export function pedalRingEndOnset(
   baseQuarters: number,
   onsetDivisions: number,
   divisionsPerQuarter: number,
   spans: PedalSpan[],
   nextSameMidiAttackOnset: number | undefined,
-  maxExtensionQuarters: number,
-): number {
+): number | null {
   if (spans.length === 0 || baseQuarters <= 0) {
-    return baseQuarters;
+    return null;
   }
 
   const releaseOnset = onsetDivisions + baseQuarters * divisionsPerQuarter;
   const span = pedalSpanStrictlyContaining(spans, releaseOnset);
   if (span === null) {
-    return baseQuarters;
+    return null;
   }
 
-  let capOnset = span.endOnset;
-  if (nextSameMidiAttackOnset !== undefined) {
-    capOnset = Math.min(
-      capOnset,
-      nextSameMidiAttackOnset - PLAYBACK_ARTICULATION_GAP_MIN_QUARTERS * divisionsPerQuarter,
-    );
-  }
-
-  const capQuarters = (capOnset - onsetDivisions) / divisionsPerQuarter;
-  return Math.max(baseQuarters, Math.min(baseQuarters + maxExtensionQuarters, capQuarters));
+  const restrikeLimit =
+    nextSameMidiAttackOnset === undefined
+      ? Infinity
+      : nextSameMidiAttackOnset - PLAYBACK_ARTICULATION_GAP_MIN_QUARTERS * divisionsPerQuarter;
+  const ringEnd = Math.min(span.endOnset, restrikeLimit);
+  return ringEnd > releaseOnset ? ringEnd : null;
 }
 
 /**

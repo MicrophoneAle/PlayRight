@@ -8,8 +8,8 @@ const harness = vi.hoisted(() => {
   const state = {
     pending: [] as Array<{ tick: number; seq: number; callback: (time: number) => void }>,
     seq: 0,
-    /** Hold-until-lift counterfactual: overrides the pedal extension cap when set. */
-    pedalCapOverride: null as number | null,
+    /** Hold-until-lift counterfactual: overrides the voice budget when set. */
+    voiceBudgetOverride: null as number | null,
   };
   const transport = {
     PPQ: 480,
@@ -35,17 +35,18 @@ vi.mock('tone', () => ({
   Draw: { schedule: vi.fn() },
 }));
 
-vi.mock('./playbackTiming.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./playbackTiming.ts')>();
+vi.mock('./pedalVoicePlan.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./pedalVoicePlan.ts')>();
   return {
     ...actual,
-    pedalSustainedQuarterNotes: (...args: Parameters<typeof actual.pedalSustainedQuarterNotes>) => {
-      const cap = harness.state.pedalCapOverride;
-      if (cap === null) {
-        return actual.pedalSustainedQuarterNotes(...args);
-      }
-      const [base, onset, dpq, spans, next] = args;
-      return actual.pedalSustainedQuarterNotes(base, onset, dpq, spans, next, cap);
+    planPedalVoiceEnds: (...args: Parameters<typeof actual.planPedalVoiceEnds>) => {
+      const [voices, clock, budget, tail] = args;
+      return actual.planPedalVoiceEnds(
+        voices,
+        clock,
+        harness.state.voiceBudgetOverride ?? budget,
+        tail,
+      );
     },
   };
 });
@@ -53,18 +54,23 @@ vi.mock('./playbackTiming.ts', async (importOriginal) => {
 import { PlaybackEngine } from './PlaybackEngine.ts';
 import { parseMusicXmlToScript } from './parser/index.ts';
 import { PEDAL_ACROSS_REPEAT_MUSICXML } from './parser/__fixtures__/pedal.musicxml.ts';
-import { PLAYBACK_ARTICULATION_GAP_MIN_QUARTERS } from './playbackTiming.ts';
+import { PLAYBACK_ARTICULATION_GAP_MIN_QUARTERS, PLAYBACK_VOICE_BUDGET } from './playbackTiming.ts';
 import { useEngineStore } from '../store/useEngineStore.ts';
 
 const PPQ = 480;
 /** AudioEngine's sampler release tail: each voice keeps sounding this long after its release. */
 const SAMPLER_RELEASE_SECONDS = 0.45;
 
+/** Attack and duration are each rounded to a whole tick. */
+const ROUNDING_SECONDS = 0.003;
+
 interface Voice {
   midi: number;
   attackTick: number;
   durationTicks: number;
-  tailTicks: number;
+  /** Real time at the tempo in force, so lengths compare across tempo changes. */
+  attackSeconds: number;
+  releaseSeconds: number;
 }
 
 function loadXml(name: string): string {
@@ -102,6 +108,8 @@ async function playThrough(parsed: ParseMusicXmlResult, withPedal: boolean): Pro
 
   const voices: Voice[] = [];
   let currentTick = 0;
+  let currentSeconds = 0;
+  const tickSeconds = () => 60 / (harness.transport.bpm.value * PPQ);
   const engine = new PlaybackEngine();
   engine.attachAudioEngine({
     warm: async () => {},
@@ -109,8 +117,14 @@ async function playThrough(parsed: ParseMusicXmlResult, withPedal: boolean): Pro
     releaseAll: () => {},
     noteOff: () => {},
     scheduleAttackRelease: (midi: number, duration: string) => {
-      const tailTicks = SAMPLER_RELEASE_SECONDS * (harness.transport.bpm.value / 60) * PPQ;
-      voices.push({ midi, attackTick: currentTick, durationTicks: Number.parseFloat(duration), tailTicks });
+      const durationTicks = Number.parseFloat(duration);
+      voices.push({
+        midi,
+        attackTick: currentTick,
+        durationTicks,
+        attackSeconds: currentSeconds,
+        releaseSeconds: currentSeconds + durationTicks * tickSeconds(),
+      });
     },
   } as never);
 
@@ -119,6 +133,7 @@ async function playThrough(parsed: ParseMusicXmlResult, withPedal: boolean): Pro
   for (let guard = 0; guard < 1_000_000 && harness.state.pending.length > 0; guard += 1) {
     harness.state.pending.sort((a: Scheduled, b: Scheduled) => a.tick - b.tick || a.seq - b.seq);
     const next = harness.state.pending.shift()!;
+    currentSeconds += (next.tick - currentTick) * tickSeconds();
     currentTick = next.tick;
     harness.transport.ticks = next.tick;
     next.callback(next.tick);
@@ -132,8 +147,8 @@ async function playThrough(parsed: ParseMusicXmlResult, withPedal: boolean): Pro
 function maxConcurrentVoices(voices: Voice[]): number {
   const events: Array<[number, number]> = [];
   for (const voice of voices) {
-    events.push([voice.attackTick, 1]);
-    events.push([voice.attackTick + voice.durationTicks + voice.tailTicks, -1]);
+    events.push([voice.attackSeconds, 1]);
+    events.push([voice.releaseSeconds + SAMPLER_RELEASE_SECONDS, -1]);
   }
   events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
@@ -181,38 +196,52 @@ function arpeggioUnderOnePedalXml(): string {
   return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>P</part-name></score-part></part-list><part id="P1">${measures.join('')}</part></score-partwise>`;
 }
 
+/** One quarter note per bar, each a new pitch, under a single four-bar pedal: nothing to cut a note short but the lift. */
+function sparseLongPedalXml(): string {
+  const pedal = (type: string) =>
+    `<direction><direction-type><pedal type="${type}" line="yes"/></direction-type></direction>`;
+  const measures = [48, 55, 64, 71].map((midi, index) => {
+    const attributes =
+      index === 0
+        ? '<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+        : '';
+    const rest = '<note><rest/><duration>12</duration><voice>1</voice></note>';
+    return `<measure number="${index + 1}">${attributes}${index === 0 ? pedal('start') : ''}<note>${pitchXml(midi)}<duration>4</duration><voice>1</voice><type>quarter</type></note>${rest}${index === 3 ? pedal('stop') : ''}</measure>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>P</part-name></score-part></part-list><part id="P1">${measures.join('')}</part></score-partwise>`;
+}
+
 const PEDAL_FIXTURES: Array<{
   name: string;
   load: () => Promise<string> | string;
   /**
    * Pinned peak concurrent voices with pedal, release tail included. Re-pinned
-   * 2026-12-19 for the toward-the-lift model (each pedaled note rings up to
-   * 0.75s past its release, clamped at the lift and the next same-pitch attack),
-   * which replaced 1.75x-proportional: that model's median extension (54-197ms)
-   * hid under the 0.45s sampler tail. The new model rose 0-4 voices on the real
-   * fixtures (proportional pins were love-live 25, clair 24, constant 13,
-   * tetoris 26, glimpse 18, hoyo 17, chase 10, arpeggio 6), and a real-Sampler
-   * play-mode stress run (love-live, hoyo, clair at 1x and 2x CPU) showed no
-   * cutouts and every voice disposed within 5s of stopping. Unpedaled /
-   * hold-to-lift peaks: clair 22/32, constant 13/16, tetoris 22/27, glimpse
-   * 15/23, hoyo 17/27, chase 8/10, arpeggio 5/33, love-live 21/33.
+   * 2026-12-28 when pedaled notes began ringing to the lift instead of stopping
+   * 0.75s after their release, which cut clair's notes off with the pedal still
+   * down. Longer notes overlap more, so peaks rose on purpose (0.75s pins:
+   * love-live 29, clair 26, constant 15, tetoris 27, glimpse 21, hoyo 19,
+   * chase 10, arpeggio 10). PLAYBACK_VOICE_BUDGET now bounds them, and it is
+   * planned for the fastest tempo setting, so a score that hits the budget peaks
+   * a little under it at 1x. Unpedaled / unbudgeted peaks: clair 22/32, constant
+   * 13/16, tetoris 22/27, glimpse 15/23, hoyo 17/27, chase 8/10, arpeggio 5/33,
+   * love-live 21/33.
    * A rise means voices are piling up.
    */
   maxPedalVoices: number;
 }> = [
-  { name: 'love-live', load: () => loadMxl('love-live-sunshine-water-blue-new-world-misc-cartoons.mxl'), maxPedalVoices: 29 },
-  { name: 'clair-de-lune', load: () => loadMxl('clair-de-lune-debussy.mxl'), maxPedalVoices: 26 },
-  { name: 'constant-moderato', load: () => loadXml('constant-moderato.musicxml'), maxPedalVoices: 15 },
+  { name: 'love-live', load: () => loadMxl('love-live-sunshine-water-blue-new-world-misc-cartoons.mxl'), maxPedalVoices: 27 },
+  { name: 'clair-de-lune', load: () => loadMxl('clair-de-lune-debussy.mxl'), maxPedalVoices: 29 },
+  { name: 'constant-moderato', load: () => loadXml('constant-moderato.musicxml'), maxPedalVoices: 16 },
   { name: 'tetoris', load: () => loadMxl('tetoris.mxl'), maxPedalVoices: 27 },
-  { name: 'glimpse-of-us', load: () => loadMxl('glimpse-of-us-joji.mxl'), maxPedalVoices: 21 },
-  { name: 'hoyo-mix', load: () => loadXml('if-i-can-stop-one-heart-from-breaking-hoyo-mix.musicxml'), maxPedalVoices: 19 },
+  { name: 'glimpse-of-us', load: () => loadMxl('glimpse-of-us-joji.mxl'), maxPedalVoices: 23 },
+  { name: 'hoyo-mix', load: () => loadXml('if-i-can-stop-one-heart-from-breaking-hoyo-mix.musicxml'), maxPedalVoices: 27 },
   { name: 'chase', load: () => loadXml('chase-setsuna-yuki.musicxml'), maxPedalVoices: 10 },
-  { name: 'synthetic bass under 8-bar arpeggio, one pedal', load: arpeggioUnderOnePedalXml, maxPedalVoices: 10 },
+  { name: 'synthetic bass under 8-bar arpeggio, one pedal', load: arpeggioUnderOnePedalXml, maxPedalVoices: 28 },
 ];
 
 describe('PlaybackEngine sustain pedal', () => {
   beforeEach(() => {
-    harness.state.pedalCapOverride = null;
+    harness.state.voiceBudgetOverride = null;
   });
 
   it('a pedaled note before a backward repeat jump is still clamped at the jump', async () => {
@@ -242,6 +271,36 @@ describe('PlaybackEngine sustain pedal', () => {
     expect(secondPass.durationTicks).toBeGreaterThan(drySecond.durationTicks);
   });
 
+  it('in a sparse passage every note under a long pedal rings to the lift', async () => {
+    const voices = await playThrough(parseMusicXmlToScript(sparseLongPedalXml()), true);
+    const liftTick = 16 * PPQ;
+
+    expect(voices.map((voice) => voice.attackTick)).toEqual([0, 4 * PPQ, 8 * PPQ, 12 * PPQ]);
+    expect(voices.map((voice) => voice.attackTick + voice.durationTicks)).toEqual([
+      liftTick,
+      liftTick,
+      liftTick,
+      liftTick,
+    ]);
+  });
+
+  it('highlights follow the key, not the pedal', async () => {
+    const releasedAt: number[] = [];
+    const unsubscribe = useEngineStore.subscribe((state, previous) => {
+      if (state.playingMidiNotes.length === 0 && previous.playingMidiNotes.length > 0) {
+        releasedAt.push(harness.transport.ticks);
+      }
+    });
+    await playThrough(parseMusicXmlToScript(sparseLongPedalXml()), true);
+    unsubscribe();
+
+    // Each quarter note goes dark about a beat after its attack, bars before the lift.
+    [0, 4, 8, 12].forEach((attack, index) => {
+      expect(releasedAt[index]).toBeGreaterThan((attack + 0.9) * PPQ);
+      expect(releasedAt[index]).toBeLessThanOrEqual((attack + 1) * PPQ);
+    });
+  });
+
   for (const fixture of PEDAL_FIXTURES) {
     it(`${fixture.name}: identical attacks, release-side only extension, bounded voices`, async () => {
       const parsed = parseMusicXmlToScript(await fixture.load());
@@ -249,7 +308,7 @@ describe('PlaybackEngine sustain pedal', () => {
 
       const dry = await playThrough(parsed, false);
       const pedal = await playThrough(parsed, true);
-      harness.state.pedalCapOverride = Number.POSITIVE_INFINITY;
+      harness.state.voiceBudgetOverride = Number.POSITIVE_INFINITY;
       const holdToLift = await playThrough(parsed, true);
 
       // Onsets/attacks untouched: same voices, same attack ticks, same order.
@@ -268,11 +327,11 @@ describe('PlaybackEngine sustain pedal', () => {
       for (let index = pedal.length - 1; index >= 0; index -= 1) {
         const voice = pedal[index];
         const next = nextAttackOfSameMidi.get(voice.midi);
-        if (next !== undefined && next > voice.attackTick && voice.durationTicks > dry[index].durationTicks) {
-          expect(voice.attackTick + voice.durationTicks).toBeLessThanOrEqual(next);
+        if (next !== undefined && next > voice.attackSeconds && voice.durationTicks > dry[index].durationTicks) {
+          expect(voice.releaseSeconds).toBeLessThanOrEqual(next + ROUNDING_SECONDS);
         }
-        if (next === undefined || voice.attackTick < next) {
-          nextAttackOfSameMidi.set(voice.midi, voice.attackTick);
+        if (next === undefined || voice.attackSeconds < next) {
+          nextAttackOfSameMidi.set(voice.midi, voice.attackSeconds);
         }
       }
 
@@ -282,6 +341,7 @@ describe('PlaybackEngine sustain pedal', () => {
         holdToLift: maxConcurrentVoices(holdToLift),
       };
       expect(peaks.pedal).toBeLessThanOrEqual(fixture.maxPedalVoices);
+      expect(fixture.maxPedalVoices).toBeLessThanOrEqual(PLAYBACK_VOICE_BUDGET);
       expect(peaks.pedal).toBeLessThanOrEqual(peaks.holdToLift);
     }, 120_000);
   }

@@ -1,5 +1,6 @@
 import * as Tone from 'tone';
 import { PIANO_SAMPLE_BASE_URL, PIANO_SAMPLE_URLS } from './pianoSamples.ts';
+import { PLAYBACK_RELEASE_TAIL_SECONDS } from './playbackTiming.ts';
 
 const MASTER_VOLUME_DB = -14;
 
@@ -32,7 +33,7 @@ const MASTER_VOLUME_DB = -14;
  * it from about -6 dB to -3.4 dB. Slurred notes suppress the gap entirely, so
  * the tail is not what joins them either.
  */
-const SAMPLE_RELEASE_SECONDS = 0.45;
+const SAMPLE_RELEASE_SECONDS = PLAYBACK_RELEASE_TAIL_SECONDS;
 const PREVIEW_VOLUME_DB = -12;
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;

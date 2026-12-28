@@ -11,8 +11,7 @@ import {
   isRepeatedPlaybackAttack,
   noteDurationQuarterNotes,
   noteTakesPedalSustain,
-  pedalSustainCapQuarters,
-  pedalSustainedQuarterNotes,
+  pedalRingEndOnset,
   playbackNoteKey,
   playbackReleaseOnsetQuarterNotes,
   PLAYBACK_ARTICULATION_GAP_MIN_QUARTERS,
@@ -20,15 +19,18 @@ import {
   PLAYBACK_MAX_WINDOW_LAG_QUARTERS,
   PLAYBACK_SCHEDULE_AHEAD_QUARTERS,
   PLAYBACK_SCHEDULE_EXTENSION_LEAD_QUARTERS,
+  PLAYBACK_RELEASE_TAIL_SECONDS,
   PLAYBACK_STALL_DROP_SECONDS,
+  PLAYBACK_VOICE_BUDGET,
   resolveNotePlaybackDurationQuarterNotes,
   quarterNotesToTickDuration,
   quartersToTicks,
   scheduledPlaybackAttackQuarterNotes,
   tempoBpmAtOnset,
 } from './playbackTiming.ts';
+import { planPedalVoiceEnds, TempoClock, type PedalVoice } from './pedalVoicePlan.ts';
 import type { FermataPlaybackContext } from './playbackTiming.ts';
-import { useEngineStore } from '../store/useEngineStore.ts';
+import { TEMPO_FACTOR_MAX, useEngineStore } from '../store/useEngineStore.ts';
 import { PlayingMidiPressTracker } from './playingMidiPressTracker.ts';
 import { getDisplayNotesForStep } from './practiceSteps.ts';
 import type {
@@ -95,62 +97,19 @@ interface ScheduleDerivedData {
   pieceEndQuarters: number;
   /** scoreTiming.pedalSpans at compute time (empty when the score has none). */
   pedalSpans: PedalSpan[];
-  /** Next same-pitch attack per note, for the pedal re-strike cap. Empty without pedal. */
-  nextSameMidiAttackOnsets: Map<string, number>;
-  /** Per step: the most the pedal may extend a note, in quarters at that step's notated tempo. Empty without pedal. */
-  pedalSustainCapQuartersByStep: number[];
+  /** Played lengths of every attacked note, keyed `entryIndex:hand:midi`. */
+  entryNoteLengths: Map<string, EntryNoteLength>;
 }
 
-/**
- * A note's sounded play-mode length: every per-note duration effect from
- * playbackTiming, then the sustain pedal on top. Pass-invariant like the rest
- * of the sounded duration. The caller still applies the grace-window trim and
- * the jump-boundary clamp afterwards, so neither can be outlasted by pedal.
- */
-function soundedNoteQuarters(
-  data: Pick<
-    ScheduleDerivedData,
-    | 'script'
-    | 'divisionsPerQuarter'
-    | 'stepDurations'
-    | 'finalNoteKeys'
-    | 'consecutiveSameNoteKeys'
-    | 'fermataContext'
-    | 'pedalSpans'
-    | 'nextSameMidiAttackOnsets'
-    | 'pedalSustainCapQuartersByStep'
-  >,
-  stepIndex: number,
-  note: ScriptNote,
-): number {
-  const { script, divisionsPerQuarter, fermataContext } = data;
-  const baseQuarters = resolveNotePlaybackDurationQuarterNotes(
-    stepIndex,
-    note,
-    script,
-    data.stepDurations,
-    divisionsPerQuarter,
-    data.finalNoteKeys,
-    data.consecutiveSameNoteKeys,
-    fermataContext,
-  );
-
-  const step = script[stepIndex];
-  if (
-    data.pedalSpans.length === 0 ||
-    !noteTakesPedalSustain(stepIndex, note, step, fermataContext)
-  ) {
-    return baseQuarters;
-  }
-
-  return pedalSustainedQuarterNotes(
-    baseQuarters,
-    step.onset,
-    divisionsPerQuarter,
-    data.pedalSpans,
-    data.nextSameMidiAttackOnsets.get(playbackNoteKey(stepIndex, note.hand, note.midi)),
-    data.pedalSustainCapQuartersByStep[stepIndex],
-  );
+/** How long an attacked note plays, in quarters from its attack. */
+interface EntryNoteLength {
+  /** Until the key is let go: drives the highlights, which the pedal does not hold. */
+  keyQuarters: number;
+  /**
+   * Until the sound is released, pedal included. Expressed at the attack's
+   * tempo, because Tone converts a duration to seconds at the current one.
+   */
+  soundQuarters: number;
 }
 
 /**
@@ -757,31 +716,6 @@ export class PlaybackEngine {
       fermataContext,
     );
 
-    const nextSameMidiAttackOnsets =
-      pedalSpans.length > 0
-        ? buildNextSameMidiAttackOnsets(script, divisionsPerQuarter, GRACE_NOTE_DURATION_QUARTERS)
-        : new Map<string, number>();
-    // The cap is seconds at the notated tempo, so convert per step through the
-    // tempo map (score position, hence pass-invariant like the rest of this).
-    const timing = useEngineStore.getState().scoreTiming;
-    const pedalSustainCapQuartersByStep =
-      pedalSpans.length > 0 && timing
-        ? script.map((step) =>
-            pedalSustainCapQuarters(tempoBpmAtOnset(timing.tempoMap, step.onset, timing.tempoBpm)),
-          )
-        : [];
-    const soundedTables = {
-      script,
-      divisionsPerQuarter,
-      stepDurations,
-      finalNoteKeys,
-      consecutiveSameNoteKeys,
-      fermataContext,
-      pedalSpans,
-      nextSameMidiAttackOnsets,
-      pedalSustainCapQuartersByStep,
-    };
-
     // Pass-dependent tables over ENTRY adjacency. For identity orders these
     // alias the document tables outright (equal by construction), so
     // non-repeat scores compute and schedule exactly as before R1.
@@ -861,21 +795,20 @@ export class PlaybackEngine {
       }
     }
 
-    // Latest release on the unrolled timeline. Equals the document-order
-    // piece end for identity (same per-note resolution over the same steps).
-    let pieceEndQuarters = 0;
-    for (let entryIndex = 0; entryIndex < playbackOrder.length; entryIndex += 1) {
-      const stepIndex = playbackOrder[entryIndex].stepIndex;
-      const attackQuarters = entryAttackQuarters[entryIndex];
-      for (const note of script[stepIndex].notes) {
-        const playedQuarters = clampPlayedQuartersToJumpBoundary(
-          soundedNoteQuarters(soundedTables, stepIndex, note),
-          attackQuarters,
-          nextJumpBoundaryQuarters[entryIndex],
-        );
-        pieceEndQuarters = Math.max(pieceEndQuarters, attackQuarters + playedQuarters);
-      }
-    }
+    const { entryNoteLengths, pieceEndQuarters } = this.buildEntryNoteLengths({
+      script,
+      divisionsPerQuarter,
+      playbackOrder,
+      entryScript,
+      entryAttackQuarters,
+      jumpBoundaryAfterEntry,
+      nextJumpBoundaryQuarters,
+      stepDurations,
+      finalNoteKeys,
+      consecutiveSameNoteKeys,
+      fermataContext,
+      pedalSpans,
+    });
 
     const data: ScheduleDerivedData = {
       script,
@@ -895,11 +828,203 @@ export class PlaybackEngine {
       firstEntryIndexByStep,
       pieceEndQuarters,
       pedalSpans,
-      nextSameMidiAttackOnsets,
-      pedalSustainCapQuartersByStep,
+      entryNoteLengths,
     };
     this.scheduleDerivedData = data;
     return data;
+  }
+
+  /**
+   * Played length of every attacked note on the unrolled timeline, and the
+   * latest release. Key lengths take every per-note duration effect, then the
+   * grace-window trim and the jump-boundary clamp. The pedal is planned on top
+   * for the whole piece at once, since the voice budget is about overlap.
+   */
+  private buildEntryNoteLengths(
+    data: Pick<
+      ScheduleDerivedData,
+      | 'script'
+      | 'divisionsPerQuarter'
+      | 'playbackOrder'
+      | 'entryScript'
+      | 'entryAttackQuarters'
+      | 'jumpBoundaryAfterEntry'
+      | 'nextJumpBoundaryQuarters'
+      | 'stepDurations'
+      | 'finalNoteKeys'
+      | 'consecutiveSameNoteKeys'
+      | 'fermataContext'
+      | 'pedalSpans'
+    >,
+  ): Pick<ScheduleDerivedData, 'entryNoteLengths' | 'pieceEndQuarters'> {
+    const {
+      script,
+      divisionsPerQuarter,
+      playbackOrder,
+      entryScript,
+      entryAttackQuarters,
+      jumpBoundaryAfterEntry,
+      nextJumpBoundaryQuarters,
+      fermataContext,
+      pedalSpans,
+    } = data;
+    const hasPedal = pedalSpans.length > 0;
+    const nextSameMidiAttackOnsets = hasPedal
+      ? buildNextSameMidiAttackOnsets(script, divisionsPerQuarter, GRACE_NOTE_DURATION_QUARTERS)
+      : new Map<string, number>();
+
+    /**
+     * Playback quarters of a document onset at or after an entry's own, along
+     * the contiguous run that entry sits in. Fermata holds in between push it back.
+     */
+    const playbackQuartersOf = (entryIndex: number, documentOnset: number): number => {
+      let at = entryIndex;
+      while (
+        !jumpBoundaryAfterEntry[at] &&
+        at + 1 < playbackOrder.length &&
+        script[playbackOrder[at + 1].stepIndex].onset <= documentOnset
+      ) {
+        at += 1;
+      }
+      return (
+        entryAttackQuarters[at] +
+        (documentOnset - script[playbackOrder[at].stepIndex].onset) / divisionsPerQuarter
+      );
+    };
+
+    const voices: PedalVoice[] = [];
+    /** Parallel to `voices`; null for grace notes, which only occupy the budget. */
+    const voiceKeys: Array<string | null> = [];
+    let pieceEndQuarters = 0;
+
+    playbackOrder.forEach(({ stepIndex }, entryIndex) => {
+      const step = script[stepIndex];
+      const attackQuarters = entryAttackQuarters[entryIndex];
+      const boundaryQuarters = nextJumpBoundaryQuarters[entryIndex];
+
+      const graceCount = step.graceBefore?.length ?? 0;
+      const graceWindowStart = Math.max(
+        0,
+        attackQuarters - graceCount * GRACE_NOTE_DURATION_QUARTERS,
+      );
+      const graceQuarters = (attackQuarters - graceWindowStart) / Math.max(1, graceCount);
+      for (let grace = 0; graceQuarters > 0 && grace < graceCount; grace += 1) {
+        const graceAttack = graceWindowStart + grace * graceQuarters;
+        voices.push({
+          attackQuarters: graceAttack,
+          keyReleaseQuarters: graceAttack + graceQuarters,
+          ringEndQuarters: graceAttack + graceQuarters,
+        });
+        voiceKeys.push(null);
+      }
+
+      // Acciaccatura time is borrowed from the preceding note's tail, so when
+      // the NEXT entry opens with graces, any of this entry's releases that
+      // would land inside that grace window release early to make room.
+      // Notes intentionally sustaining past the next attack (other voices,
+      // long holds) are left alone. Adjacency is by entry, so after a backward
+      // jump the "next" step is the repeat target, not the document successor.
+      const nextAttackQuarters = entryAttackQuarters[entryIndex + 1] ?? Infinity;
+      const nextGraceWindowStart =
+        nextAttackQuarters -
+        (entryScript[entryIndex + 1]?.graceBefore?.length ?? 0) * GRACE_NOTE_DURATION_QUARTERS;
+
+      for (const note of step.notes) {
+        const baseQuarters = resolveNotePlaybackDurationQuarterNotes(
+          stepIndex,
+          note,
+          script,
+          data.stepDurations,
+          divisionsPerQuarter,
+          data.finalNoteKeys,
+          data.consecutiveSameNoteKeys,
+          fermataContext,
+        );
+        let keyQuarters = baseQuarters;
+        if (
+          nextGraceWindowStart > attackQuarters &&
+          attackQuarters + keyQuarters > nextGraceWindowStart &&
+          attackQuarters + keyQuarters <= nextAttackQuarters
+        ) {
+          keyQuarters = nextGraceWindowStart - attackQuarters;
+        }
+        keyQuarters = clampPlayedQuartersToJumpBoundary(
+          keyQuarters,
+          attackQuarters,
+          boundaryQuarters,
+        );
+
+        const documentRingEnd =
+          hasPedal && noteTakesPedalSustain(stepIndex, note, step, fermataContext)
+            ? pedalRingEndOnset(
+                baseQuarters,
+                step.onset,
+                divisionsPerQuarter,
+                pedalSpans,
+                nextSameMidiAttackOnsets.get(playbackNoteKey(stepIndex, note.hand, note.midi)),
+              )
+            : null;
+        const ringQuarters =
+          documentRingEnd === null
+            ? keyQuarters
+            : clampPlayedQuartersToJumpBoundary(
+                playbackQuartersOf(entryIndex, documentRingEnd) - attackQuarters,
+                attackQuarters,
+                boundaryQuarters,
+              );
+
+        // A tie continuation sounds within the note it continues: no new voice.
+        if (isPlaybackTieContinuation(entryScript, entryIndex, note)) {
+          pieceEndQuarters = Math.max(pieceEndQuarters, attackQuarters + keyQuarters);
+          continue;
+        }
+        voices.push({
+          attackQuarters,
+          keyReleaseQuarters: attackQuarters + keyQuarters,
+          ringEndQuarters: attackQuarters + Math.max(keyQuarters, ringQuarters),
+        });
+        voiceKeys.push(playbackNoteKey(entryIndex, note.hand, note.midi));
+      }
+    });
+
+    const timing = useEngineStore.getState().scoreTiming;
+    const clock = new TempoClock(
+      playbackOrder.map(({ stepIndex }, entryIndex) => ({
+        quarters: entryAttackQuarters[entryIndex],
+        bpm: timing
+          ? tempoBpmAtOnset(timing.tempoMap, script[stepIndex].onset, timing.tempoBpm)
+          : 120,
+      })),
+    );
+    const ends = hasPedal
+      ? planPedalVoiceEnds(
+          voices,
+          clock,
+          PLAYBACK_VOICE_BUDGET,
+          // The clock runs at the notated tempo, but the tail lasts as long at
+          // any speed, so it overlaps more music the faster the piece is played.
+          // Planning for the fastest speed keeps the budget at every slider setting.
+          PLAYBACK_RELEASE_TAIL_SECONDS * TEMPO_FACTOR_MAX,
+        )
+      : voices.map((voice) => voice.ringEndQuarters);
+
+    const entryNoteLengths = new Map<string, EntryNoteLength>();
+    voices.forEach((voice, index) => {
+      pieceEndQuarters = Math.max(pieceEndQuarters, ends[index]);
+      const key = voiceKeys[index];
+      if (key === null) {
+        return;
+      }
+      const keyQuarters = voice.keyReleaseQuarters - voice.attackQuarters;
+      let soundQuarters = ends[index] - voice.attackQuarters;
+      if (ends[index] > voice.keyReleaseQuarters) {
+        const seconds = clock.toSeconds(ends[index]) - clock.toSeconds(voice.attackQuarters);
+        soundQuarters = Math.max(keyQuarters, (seconds * clock.bpmAt(voice.attackQuarters)) / 60);
+      }
+      entryNoteLengths.set(key, { keyQuarters, soundQuarters });
+    });
+
+    return { entryNoteLengths, pieceEndQuarters };
   }
 
   /**
@@ -1325,6 +1450,7 @@ export class PlaybackEngine {
       entryAttackQuarters,
       jumpBoundaryAfterEntry,
       nextJumpBoundaryQuarters,
+      entryNoteLengths,
       pieceEndQuarters,
     } = derived;
 
@@ -1522,26 +1648,6 @@ export class PlaybackEngine {
         }
         lastSafeAttackTick = attackTick;
 
-        // Acciaccatura time is borrowed from the preceding note's tail, so when
-        // the NEXT entry opens with graces, any of this entry's releases that
-        // would land inside that grace window release early to make room.
-        // Notes intentionally sustaining past the next attack (other voices,
-        // long holds) are left alone. Adjacency is by entry, so after a backward
-        // jump the "next" step is the repeat target, not the document successor.
-        let nextGraceWindowStartQuarters: number | null = null;
-        let nextAttackQuarters = 0;
-        const nextEntryStep =
-          entryIndex + 1 < totalEntries ? entryScript[entryIndex + 1] : null;
-        const nextGraceCount = nextEntryStep?.graceBefore?.length ?? 0;
-        if (nextEntryStep && nextGraceCount > 0) {
-          nextAttackQuarters = entryAttackQuarters[entryIndex + 1];
-          const windowStart =
-            nextAttackQuarters - nextGraceCount * GRACE_NOTE_DURATION_QUARTERS;
-          if (windowStart > attackOnsetQuarters) {
-            nextGraceWindowStartQuarters = windowStart;
-          }
-        }
-
         const boundaryQuarters = nextJumpBoundaryQuarters[entryIndex];
 
         const stepPresses: Array<{
@@ -1572,30 +1678,16 @@ export class PlaybackEngine {
             continue;
           }
 
-          // Sounded duration is pass-INVARIANT, resolved from the document
-          // step tables and identical on every repeat pass.
-          let playedQuarters = soundedNoteQuarters(derived, stepIndex, note);
-          if (nextGraceWindowStartQuarters !== null) {
-            const releaseQuarters = attackOnsetQuarters + playedQuarters;
-            if (
-              releaseQuarters > nextGraceWindowStartQuarters &&
-              releaseQuarters <= nextAttackQuarters
-            ) {
-              playedQuarters = nextGraceWindowStartQuarters - attackOnsetQuarters;
-            }
-          }
-          playedQuarters = clampPlayedQuartersToJumpBoundary(
-            playedQuarters,
-            attackOnsetQuarters,
-            boundaryQuarters,
-          );
-          const playedDuration = quarterNotesToTickDuration(playedQuarters, ppq);
+          const { keyQuarters, soundQuarters } = entryNoteLengths.get(
+            playbackNoteKey(entryIndex, note.hand, note.midi),
+          )!;
+          const playedDuration = quarterNotesToTickDuration(soundQuarters, ppq);
           const pressId = this.playingPressTracker.allocatePressId();
 
           stepPresses.push({ pressId, note, playedDuration });
 
           if (!note.tiedToNext) {
-            const releaseOnset = attackOnsetQuarters + playedQuarters;
+            const releaseOnset = attackOnsetQuarters + keyQuarters;
             const { text: releaseTime, tick: releaseTick } = safeTickTime(
               laggedTicksFromQuarters(releaseOnset),
               attackTick,
