@@ -11,6 +11,7 @@ import {
   isRepeatedPlaybackAttack,
   noteDurationQuarterNotes,
   noteTakesPedalSustain,
+  pedalSustainCapQuarters,
   pedalSustainedQuarterNotes,
   playbackNoteKey,
   playbackReleaseOnsetQuarterNotes,
@@ -95,6 +96,8 @@ interface ScheduleDerivedData {
   pedalSpans: PedalSpan[];
   /** Next same-pitch attack per note, for the pedal re-strike cap. Empty without pedal. */
   nextSameMidiAttackOnsets: Map<string, number>;
+  /** Per step: the most the pedal may extend a note, in quarters at that step's notated tempo. Empty without pedal. */
+  pedalSustainCapQuartersByStep: number[];
 }
 
 /**
@@ -114,6 +117,7 @@ function soundedNoteQuarters(
     | 'fermataContext'
     | 'pedalSpans'
     | 'nextSameMidiAttackOnsets'
+    | 'pedalSustainCapQuartersByStep'
   >,
   stepIndex: number,
   note: ScriptNote,
@@ -144,6 +148,7 @@ function soundedNoteQuarters(
     divisionsPerQuarter,
     data.pedalSpans,
     data.nextSameMidiAttackOnsets.get(playbackNoteKey(stepIndex, note.hand, note.midi)),
+    data.pedalSustainCapQuartersByStep[stepIndex],
   );
 }
 
@@ -688,6 +693,15 @@ export class PlaybackEngine {
       pedalSpans.length > 0
         ? buildNextSameMidiAttackOnsets(script, divisionsPerQuarter, GRACE_NOTE_DURATION_QUARTERS)
         : new Map<string, number>();
+    // The cap is seconds at the notated tempo, so convert per step through the
+    // tempo map (score position, hence pass-invariant like the rest of this).
+    const timing = useEngineStore.getState().scoreTiming;
+    const pedalSustainCapQuartersByStep =
+      pedalSpans.length > 0 && timing
+        ? script.map((step) =>
+            pedalSustainCapQuarters(tempoBpmAtOnset(timing.tempoMap, step.onset, timing.tempoBpm)),
+          )
+        : [];
     const soundedTables = {
       script,
       divisionsPerQuarter,
@@ -697,6 +711,7 @@ export class PlaybackEngine {
       fermataContext,
       pedalSpans,
       nextSameMidiAttackOnsets,
+      pedalSustainCapQuartersByStep,
     };
 
     // Pass-dependent tables over ENTRY adjacency. For identity orders these
@@ -813,6 +828,7 @@ export class PlaybackEngine {
       pieceEndQuarters,
       pedalSpans,
       nextSameMidiAttackOnsets,
+      pedalSustainCapQuartersByStep,
     };
     this.scheduleDerivedData = data;
     return data;

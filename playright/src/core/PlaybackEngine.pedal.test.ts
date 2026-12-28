@@ -8,8 +8,8 @@ const harness = vi.hoisted(() => {
   const state = {
     pending: [] as Array<{ tick: number; seq: number; callback: (time: number) => void }>,
     seq: 0,
-    /** Hold-until-lift counterfactual: overrides the pedal factor when set. */
-    pedalFactorOverride: null as number | null,
+    /** Hold-until-lift counterfactual: overrides the pedal extension cap when set. */
+    pedalCapOverride: null as number | null,
   };
   const transport = {
     PPQ: 480,
@@ -40,12 +40,12 @@ vi.mock('./playbackTiming.ts', async (importOriginal) => {
   return {
     ...actual,
     pedalSustainedQuarterNotes: (...args: Parameters<typeof actual.pedalSustainedQuarterNotes>) => {
-      const factor = harness.state.pedalFactorOverride;
-      if (factor === null) {
+      const cap = harness.state.pedalCapOverride;
+      if (cap === null) {
         return actual.pedalSustainedQuarterNotes(...args);
       }
       const [base, onset, dpq, spans, next] = args;
-      return actual.pedalSustainedQuarterNotes(base, onset, dpq, spans, next, factor);
+      return actual.pedalSustainedQuarterNotes(base, onset, dpq, spans, next, cap);
     },
   };
 });
@@ -185,27 +185,34 @@ const PEDAL_FIXTURES: Array<{
   name: string;
   load: () => Promise<string> | string;
   /**
-   * Pinned peak concurrent voices with pedal, release tail included (measured
-   * 2026-10-02; unpedaled / hold-to-lift peaks: clair 22/32, constant 13/16,
-   * tetoris 22/27, glimpse 15/23, hoyo 17/27, chase 8/10, arpeggio 5/33;
-   * love-live 21/33 measured 2026-12-18, two concurrent per-staff pedal lines).
+   * Pinned peak concurrent voices with pedal, release tail included. Re-pinned
+   * 2026-12-19 for the toward-the-lift model (each pedaled note rings up to
+   * 0.75s past its release, clamped at the lift and the next same-pitch attack),
+   * which replaced 1.75x-proportional: that model's median extension (54-197ms)
+   * hid under the 0.45s sampler tail. The new model rose 0-4 voices on the real
+   * fixtures (proportional pins were love-live 25, clair 24, constant 13,
+   * tetoris 26, glimpse 18, hoyo 17, chase 10, arpeggio 6), and a real-Sampler
+   * play-mode stress run (love-live, hoyo, clair at 1x and 2x CPU) showed no
+   * cutouts and every voice disposed within 5s of stopping. Unpedaled /
+   * hold-to-lift peaks: clair 22/32, constant 13/16, tetoris 22/27, glimpse
+   * 15/23, hoyo 17/27, chase 8/10, arpeggio 5/33, love-live 21/33.
    * A rise means voices are piling up.
    */
   maxPedalVoices: number;
 }> = [
-  { name: 'love-live', load: () => loadMxl('love-live-sunshine-water-blue-new-world-misc-cartoons.mxl'), maxPedalVoices: 25 },
-  { name: 'clair-de-lune', load: () => loadMxl('clair-de-lune-debussy.mxl'), maxPedalVoices: 24 },
-  { name: 'constant-moderato', load: () => loadXml('constant-moderato.musicxml'), maxPedalVoices: 13 },
-  { name: 'tetoris', load: () => loadMxl('tetoris.mxl'), maxPedalVoices: 26 },
-  { name: 'glimpse-of-us', load: () => loadMxl('glimpse-of-us-joji.mxl'), maxPedalVoices: 18 },
-  { name: 'hoyo-mix', load: () => loadXml('if-i-can-stop-one-heart-from-breaking-hoyo-mix.musicxml'), maxPedalVoices: 17 },
+  { name: 'love-live', load: () => loadMxl('love-live-sunshine-water-blue-new-world-misc-cartoons.mxl'), maxPedalVoices: 29 },
+  { name: 'clair-de-lune', load: () => loadMxl('clair-de-lune-debussy.mxl'), maxPedalVoices: 26 },
+  { name: 'constant-moderato', load: () => loadXml('constant-moderato.musicxml'), maxPedalVoices: 15 },
+  { name: 'tetoris', load: () => loadMxl('tetoris.mxl'), maxPedalVoices: 27 },
+  { name: 'glimpse-of-us', load: () => loadMxl('glimpse-of-us-joji.mxl'), maxPedalVoices: 21 },
+  { name: 'hoyo-mix', load: () => loadXml('if-i-can-stop-one-heart-from-breaking-hoyo-mix.musicxml'), maxPedalVoices: 19 },
   { name: 'chase', load: () => loadXml('chase-setsuna-yuki.musicxml'), maxPedalVoices: 10 },
-  { name: 'synthetic bass under 8-bar arpeggio, one pedal', load: arpeggioUnderOnePedalXml, maxPedalVoices: 6 },
+  { name: 'synthetic bass under 8-bar arpeggio, one pedal', load: arpeggioUnderOnePedalXml, maxPedalVoices: 10 },
 ];
 
 describe('PlaybackEngine sustain pedal', () => {
   beforeEach(() => {
-    harness.state.pedalFactorOverride = null;
+    harness.state.pedalCapOverride = null;
   });
 
   it('a pedaled note before a backward repeat jump is still clamped at the jump', async () => {
@@ -228,7 +235,7 @@ describe('PlaybackEngine sustain pedal', () => {
 
     expect(firstPass.attackTick).toBe(7 * PPQ);
     expect(firstPass.attackTick + firstPass.durationTicks).toBeLessThanOrEqual(jumpTick - gapTicks + 1);
-    // Pedal extends it, but only up to the jump clamp, far short of the 1.75x
+    // Pedal extends it, but only up to the jump clamp, far short of the extension
     // it gets on the second pass, where no jump follows and it rings into m3.
     expect(firstPass.durationTicks).toBeGreaterThanOrEqual(dryFirst.durationTicks);
     expect(secondPass.durationTicks).toBeGreaterThan(jumpTick - firstPass.attackTick);
@@ -242,7 +249,7 @@ describe('PlaybackEngine sustain pedal', () => {
 
       const dry = await playThrough(parsed, false);
       const pedal = await playThrough(parsed, true);
-      harness.state.pedalFactorOverride = Number.POSITIVE_INFINITY;
+      harness.state.pedalCapOverride = Number.POSITIVE_INFINITY;
       const holdToLift = await playThrough(parsed, true);
 
       // Onsets/attacks untouched: same voices, same attack ticks, same order.

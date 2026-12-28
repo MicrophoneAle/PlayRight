@@ -232,13 +232,26 @@ export const PLAYBACK_MARCATO_DURATION_RATIO = 0.7;
 export const PLAYBACK_FERMATA_MAX_EXTENSION_QUARTERS = 8;
 
 /**
- * Play-mode multiplier on a note's sounded duration when the sustain pedal is
- * down at the moment its key is released. Deliberately not true pedal modeling
- * (holding every note until the lift): under a long pedal span that piles up
- * unbounded concurrent voices, which is what caused the audio cutout bug. See
- * pedalSustainedQuarterNotes for the caps.
+ * The most a sustain pedal may lengthen a note past its own release, in seconds
+ * at the notated tempo. A pedaled note rings toward the lift, the way a real
+ * pedal sustains, but at most this much longer: holding every note until the lift
+ * piles up concurrent voices under a long span, which is what caused the audio
+ * cutout bug.
+ *
+ * Seconds, not beats, because the ear judges the extension against the
+ * sampler's fixed 0.45s release tail (AudioEngine SAMPLE_RELEASE_SECONDS): the
+ * old proportional model (1.75x the note's own length) gave a median 54-197ms
+ * extension on the pedal fixtures, mostly hidden under that tail. 0.75s was
+ * chosen by measurement: it raises peak concurrent voices by 0-4 on the real
+ * fixtures (PlaybackEngine.pedal.test.ts pins them) and showed no cutouts and no
+ * voice leak in a real-Sampler play-mode stress run at 1x and 2x CPU.
  */
-export const PLAYBACK_PEDAL_SUSTAIN_FACTOR = 1.75;
+export const PLAYBACK_PEDAL_SUSTAIN_MAX_SECONDS = 0.75;
+
+/** PLAYBACK_PEDAL_SUSTAIN_MAX_SECONDS as quarter notes at `bpm`. */
+export function pedalSustainCapQuarters(bpm: number): number {
+  return (PLAYBACK_PEDAL_SUSTAIN_MAX_SECONDS * bpm) / 60;
+}
 
 export interface PlaybackDurationOptions {
   /** Play through the full written length (no pre-release gap). */
@@ -1221,14 +1234,18 @@ function pedalSpanStrictlyContaining(
  * Sounded play-mode duration with the sustain pedal applied on top of every
  * other duration effect (`baseQuarters` is the fully resolved, unpedaled
  * value). If the pedal is down when the key is released (attack + base), the
- * sound is extended to base x PLAYBACK_PEDAL_SUSTAIN_FACTOR, capped at:
- *  - the pedal lift (span end), so no note outlasts the release, and
+ * sound rings on toward the lift, ending at the earliest of:
+ *  - the pedal lift (span end), so no note outlasts the release,
  *  - the next attack of the same pitch minus the minimum articulation gap,
  *    because the sampler layers a second voice under a re-strike rather than
- *    re-triggering, which would blur repeated notes into one.
- * Never shorter than `baseQuarters`. A key released exactly at a change or lift
- * is damped by it, so it gets no extension: that is what keeps a pedal change
- * from smearing one harmony into the next.
+ *    re-triggering, which would blur repeated notes into one, and
+ *  - the release plus `maxExtensionQuarters` (pedalSustainCapQuarters at the
+ *    note's tempo), which bounds voice lifetime.
+ * The extension does not scale with the note's own length: a pedal sustains for
+ * the time left until the lift, so a short note under the pedal rings as long as
+ * a long one. Never shorter than `baseQuarters`. A key released exactly at a
+ * change or lift is damped by it, so it gets no extension: that is what keeps a
+ * pedal change from smearing one harmony into the next.
  */
 export function pedalSustainedQuarterNotes(
   baseQuarters: number,
@@ -1236,7 +1253,7 @@ export function pedalSustainedQuarterNotes(
   divisionsPerQuarter: number,
   spans: PedalSpan[],
   nextSameMidiAttackOnset: number | undefined,
-  factor: number = PLAYBACK_PEDAL_SUSTAIN_FACTOR,
+  maxExtensionQuarters: number,
 ): number {
   if (spans.length === 0 || baseQuarters <= 0) {
     return baseQuarters;
@@ -1257,7 +1274,7 @@ export function pedalSustainedQuarterNotes(
   }
 
   const capQuarters = (capOnset - onsetDivisions) / divisionsPerQuarter;
-  return Math.max(baseQuarters, Math.min(baseQuarters * factor, capQuarters));
+  return Math.max(baseQuarters, Math.min(baseQuarters + maxExtensionQuarters, capQuarters));
 }
 
 /**

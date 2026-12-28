@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildNextSameMidiAttackOnsets,
   PLAYBACK_ARTICULATION_GAP_MIN_QUARTERS,
-  PLAYBACK_PEDAL_SUSTAIN_FACTOR,
+  PLAYBACK_PEDAL_SUSTAIN_MAX_SECONDS,
+  pedalSustainCapQuarters,
   pedalSustainedQuarterNotes,
   playbackDurationQuarterNotes,
 } from './playbackTiming.ts';
@@ -14,6 +15,8 @@ const span = (start: number, end: number): PedalSpan => ({
   startOnset: q(start),
   endOnset: q(end),
 });
+/** The cap at 120 bpm: 0.75 s = 1.5 quarters. */
+const CAP_120 = pedalSustainCapQuarters(120);
 
 /** Sounded quarters for a note attacked at `onsetQuarters` with resolved base `base`. */
 function pedaled(
@@ -21,6 +24,7 @@ function pedaled(
   onsetQuarters: number,
   spans: PedalSpan[],
   nextSameMidiQuarters?: number,
+  cap = CAP_120,
 ): number {
   return pedalSustainedQuarterNotes(
     base,
@@ -28,8 +32,17 @@ function pedaled(
     DPQ,
     spans,
     nextSameMidiQuarters === undefined ? undefined : q(nextSameMidiQuarters),
+    cap,
   );
 }
+
+describe('pedalSustainCapQuarters', () => {
+  it('converts the seconds cap at the notated tempo', () => {
+    expect(PLAYBACK_PEDAL_SUSTAIN_MAX_SECONDS).toBe(0.75);
+    expect(CAP_120).toBeCloseTo(1.5, 9);
+    expect(pedalSustainCapQuarters(60)).toBeCloseTo(0.75, 9);
+  });
+});
 
 describe('pedalSustainedQuarterNotes', () => {
   const longPedal = [span(0, 16)];
@@ -39,9 +52,13 @@ describe('pedalSustainedQuarterNotes', () => {
     expect(pedaled(0.95, 4, [span(0, 2)])).toBe(0.95);
   });
 
-  it('extends a plain note by the factor while the pedal is down', () => {
-    const base = playbackDurationQuarterNotes(1);
-    expect(pedaled(base, 0, longPedal)).toBeCloseTo(base * PLAYBACK_PEDAL_SUSTAIN_FACTOR, 9);
+  it('rings toward the lift by up to the cap, independent of the note length', () => {
+    const quarter = playbackDurationQuarterNotes(1);
+    const sixteenth = playbackDurationQuarterNotes(0.25);
+    expect(pedaled(quarter, 0, longPedal)).toBeCloseTo(quarter + CAP_120, 9);
+    // A short note under the pedal gains as much as a long one: a pedal
+    // sustains for the time left until the lift, not in proportion.
+    expect(pedaled(sixteenth, 0, longPedal) - sixteenth).toBeCloseTo(CAP_120, 9);
   });
 
   it('caps the extension at the pedal lift', () => {
@@ -55,37 +72,33 @@ describe('pedalSustainedQuarterNotes', () => {
   });
 
   it('never shortens a note below its unpedaled length (1-division span drift)', () => {
-    expect(pedalSustainedQuarterNotes(1, 0, DPQ, [{ startOnset: 0, endOnset: q(1) - 1 }], undefined)).toBe(1);
+    expect(pedalSustainedQuarterNotes(1, 0, DPQ, [{ startOnset: 0, endOnset: q(1) - 1 }], undefined, CAP_120)).toBe(1);
   });
 
   it('caps at the next same-pitch attack minus the minimum gap, so re-strikes stay separate', () => {
     expect(pedaled(0.95, 0, longPedal, 1)).toBeCloseTo(1 - PLAYBACK_ARTICULATION_GAP_MIN_QUARTERS, 9);
   });
 
-  describe('composition with articulation effects (pedal multiplies the articulated base)', () => {
+  it('holds to the lift when the cap is unbounded (the voice-count counterfactual)', () => {
+    expect(pedaled(0.5, 0, [span(0, 6)], undefined, Number.POSITIVE_INFINITY)).toBeCloseTo(6, 9);
+  });
+
+  describe('composition with articulation effects (pedal extends the articulated release)', () => {
     const cases: Array<[string, Parameters<typeof playbackDurationQuarterNotes>[2]]> = [
       ['staccato', { hasStaccato: true }],
       ['staccatissimo', { hasStaccatissimo: true }],
       ['marcato', { hasMarcato: true }],
       ['detached-legato', { hasDetachedLegato: true }],
+      ['tenuto', { hasTenuto: true }],
+      ['slur legato', { hasSlurLegatoNext: true }],
     ];
 
     for (const [name, options] of cases) {
-      it(`${name}: pedaled = articulated base x factor`, () => {
+      it(`${name}: pedaled = articulated base + cap`, () => {
         const base = playbackDurationQuarterNotes(1, false, options);
-        expect(pedaled(base, 0, longPedal)).toBeCloseTo(base * PLAYBACK_PEDAL_SUSTAIN_FACTOR, 9);
+        expect(pedaled(base, 0, longPedal)).toBeCloseTo(base + CAP_120, 9);
       });
     }
-
-    it('a staccato quarter under pedal still sounds shorter than its written value', () => {
-      const base = playbackDurationQuarterNotes(1, false, { hasStaccato: true });
-      expect(pedaled(base, 0, longPedal)).toBeLessThan(1);
-    });
-
-    it('tenuto and slur legato (full value) extend from the written length', () => {
-      expect(pedaled(playbackDurationQuarterNotes(1, false, { hasTenuto: true }), 0, longPedal)).toBeCloseTo(1.75, 9);
-      expect(pedaled(playbackDurationQuarterNotes(1, false, { hasSlurLegatoNext: true }), 0, longPedal)).toBeCloseTo(1.75, 9);
-    });
   });
 });
 
