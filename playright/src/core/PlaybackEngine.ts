@@ -20,6 +20,7 @@ import {
   PLAYBACK_MAX_WINDOW_LAG_QUARTERS,
   PLAYBACK_SCHEDULE_AHEAD_QUARTERS,
   PLAYBACK_SCHEDULE_EXTENSION_LEAD_QUARTERS,
+  PLAYBACK_STALL_DROP_SECONDS,
   resolveNotePlaybackDurationQuarterNotes,
   quarterNotesToTickDuration,
   quartersToTicks,
@@ -256,6 +257,12 @@ export class PlaybackEngine {
   private visualStoreSyncFrame: number | null = null;
   private pendingStepVisual: { stepIndex: number; entryIndex: number } | null =
     null;
+  /** Bumped by every play() and every cancel, so a superseded start never runs. */
+  private startRequestId = 0;
+  /** Settles a play() held for the sheet's first render (false = cancelled). */
+  private settlePendingStart: ((ready: boolean) => void) | null = null;
+  /** True while dropping a stalled backlog, so the warning logs once per stall. */
+  private inClockStall = false;
 
   /** Subscribe to store changes once. Safe to call repeatedly (StrictMode, HMR). */
   ensureStoreSubscription(): void {
@@ -295,8 +302,29 @@ export class PlaybackEngine {
       return;
     }
 
-    await engine.warm();
-    await engine.init();
+    this.cancelPendingStart();
+    const requestId = this.startRequestId;
+    // Kick audio off now, inside the user gesture, so a held start does not
+    // outlive the gesture's activation and so samples load during the render.
+    const audioReady = engine.warm().then(() => engine.init());
+    // A cancelled start returns without awaiting it; the await below still throws.
+    audioReady.catch(() => undefined);
+
+    // Hold the transport start until the sheet's first render is done. That
+    // render is synchronous (seconds on large scores) and blocks the main
+    // thread, where Tone's clock runs: started under it, the opening plays as
+    // silence followed by a burst of late attacks.
+    if (useEngineStore.getState().sheetRenderPending) {
+      const ready = await this.waitForSheetRender(script);
+      if (!ready || requestId !== this.startRequestId) {
+        return;
+      }
+    }
+
+    await audioReady;
+    if (requestId !== this.startRequestId || useEngineStore.getState().script !== script) {
+      return;
+    }
 
     const restartingFromEnd = this.hasFinishedPiece;
     if (restartingFromEnd) {
@@ -336,10 +364,48 @@ export class PlaybackEngine {
 
     this.isPlaying = true;
     this.isPaused = false;
+    this.inClockStall = false;
     transport.start();
   }
 
+  /**
+   * Resolve true once the sheet's first render finishes, or false if the start
+   * is cancelled (pause/stop/new play) or the score changes first. Sets
+   * isPlaybackStartPending meanwhile so the Play control can say it is waiting.
+   */
+  private waitForSheetRender(script: PlaybackScript): Promise<boolean> {
+    const { actions } = useEngineStore.getState();
+    actions.setPlaybackStartPending(true);
+    return new Promise<boolean>((resolve) => {
+      let unsubscribe: (() => void) | null = null;
+      const settle = (ready: boolean) => {
+        if (this.settlePendingStart !== settle) {
+          return;
+        }
+        this.settlePendingStart = null;
+        unsubscribe?.();
+        useEngineStore.getState().actions.setPlaybackStartPending(false);
+        resolve(ready);
+      };
+      this.settlePendingStart = settle;
+      unsubscribe = useEngineStore.subscribe((state) => {
+        if (state.script !== script) {
+          settle(false);
+        } else if (!state.sheetRenderPending) {
+          settle(true);
+        }
+      });
+    });
+  }
+
+  /** Abandon a play() still held for the sheet render. No-op otherwise. */
+  cancelPendingStart(): void {
+    this.startRequestId += 1;
+    this.settlePendingStart?.(false);
+  }
+
   pause(): void {
+    this.cancelPendingStart();
     if (!this.isPlaying || this.isPaused) {
       return;
     }
@@ -400,6 +466,7 @@ export class PlaybackEngine {
       return;
     }
 
+    this.cancelPendingStart();
     this.clearScheduledEvents();
     getTransport().stop();
     this.isPlaying = false;
@@ -417,6 +484,7 @@ export class PlaybackEngine {
   }
 
   stop(): void {
+    this.cancelPendingStart();
     this.clearScheduledEvents();
     getTransport().stop();
     this.isPlaying = false;
@@ -1136,7 +1204,9 @@ export class PlaybackEngine {
       const pressId = this.playingPressTracker.allocatePressId();
       const attackEventId = transport.scheduleOnce((time) => {
         try {
-          engine.scheduleAttackRelease(grace.midi, graceDuration, time);
+          if (!this.isStalledAttack(time)) {
+            engine.scheduleAttackRelease(grace.midi, graceDuration, time);
+          }
           this.pressPlayingNote(stepIndex, grace.midi, grace.hand, pressId);
         } catch (err) {
           console.error('[PlaybackEngine] grace attack callback failed (skipped):', err);
@@ -1548,13 +1618,18 @@ export class PlaybackEngine {
           try {
             this.releaseOverduePresses(Math.round(getTransport().ticks));
             this.applyStepVisual(stepIndex, entryIndex);
+            // Visual and press bookkeeping still run for a dropped attack, so
+            // releases and highlights stay consistent; only the sound is skipped.
+            const stalled = this.isStalledAttack(time);
 
             for (const { pressId, note, playedDuration } of stepPresses) {
               // note.hasAccent and note.hasMarcato are deferred velocity/loudness emphasis
               // only. AudioEngine already threads velocity through Sampler.triggerAttack,
               // but it is not wired here. Marcato's duration shortening IS applied - it's baked into
               // playedDuration via playbackTiming's resolveNotePlaybackDurationQuarterNotes.
-              engine.scheduleAttackRelease(note.midi, playedDuration, time);
+              if (!stalled) {
+                engine.scheduleAttackRelease(note.midi, playedDuration, time);
+              }
 
               // Repeated-attack detection consults ENTRY adjacency. A backward
               // jump makes the repeat target's first note a real re-strike when
@@ -1654,6 +1729,33 @@ export class PlaybackEngine {
       }
     }, pieceEndTime);
     this.scheduledEventIds.push(endEventId);
+  }
+
+  /**
+   * True when a scheduled attack callback is running so far past its audio
+   * time that the clock must have stalled (see PLAYBACK_STALL_DROP_SECONDS).
+   * The caller skips the sound; the warning logs once per stall.
+   */
+  private isStalledAttack(time: number): boolean {
+    let now: number;
+    try {
+      now = Tone.getContext().currentTime;
+    } catch {
+      return false;
+    }
+    const lateSeconds = now - time;
+    if (!Number.isFinite(lateSeconds) || lateSeconds <= PLAYBACK_STALL_DROP_SECONDS) {
+      this.inClockStall = false;
+      return false;
+    }
+    if (!this.inClockStall) {
+      this.inClockStall = true;
+      console.warn(
+        '[PlaybackEngine] transport clock stalled - dropping late attacks instead of bursting them',
+        { lateSeconds: Math.round(lateSeconds * 1000) / 1000 },
+      );
+    }
+    return true;
   }
 
   private completePlayback(time?: number): void {

@@ -39,6 +39,16 @@ export interface PlayRightE2EHarness {
     passIndex: number;
     measureNumber: number;
   }>;
+  /**
+   * Record, from now, how a Play press interacts with the sheet's first render.
+   * The returned getter reports whether the start was held (startPendingSeen)
+   * and whether playback ever went active while that render was still pending.
+   */
+  recordPlaybackStartGate: () => () => {
+    sheetPendingAtRecordStart: boolean;
+    startPendingSeen: boolean;
+    activeWhileSheetPending: boolean;
+  };
   /** True while SheetMusicDisplay has deferred a mid-playback container resize. */
   isPendingPlaybackResize: () => boolean;
   getSheetRenderedSize: () => { width: number; height: number } | null;
@@ -258,6 +268,20 @@ function installE2EHarness(): void {
         passIndex: entry.passIndex,
         measureNumber: script[entry.stepIndex]?.measureNumber ?? -1,
       }));
+    },
+
+    recordPlaybackStartGate() {
+      const sheetPendingAtRecordStart = useEngineStore.getState().sheetRenderPending;
+      let startPendingSeen = false;
+      let activeWhileSheetPending = false;
+      const unsubscribe = useEngineStore.subscribe((state) => {
+        startPendingSeen ||= state.isPlaybackStartPending;
+        activeWhileSheetPending ||= state.isPlaybackActive && state.sheetRenderPending;
+      });
+      return () => {
+        unsubscribe();
+        return { sheetPendingAtRecordStart, startPendingSeen, activeWhileSheetPending };
+      };
     },
 
     isPendingPlaybackResize() {

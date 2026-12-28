@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '@clerk/react';
-import { CircleQuestionMark, Info, Keyboard, Library, Music2, Pause, Play, RotateCcw, Settings, Upload, ChevronDown, ChevronUp } from 'lucide-react';
+import { CircleQuestionMark, Info, Keyboard, Library, LoaderCircle, Music2, Pause, Play, RotateCcw, Settings, Upload, ChevronDown, ChevronUp } from 'lucide-react';
 import { parseMusicXmlToScript } from '../core/parser/index.ts';
 import { prepareScriptWithFingering } from '../core/fingeringPredictor.ts';
 import { migrateLegacyHandOverridesOnLoad } from '../core/manualHandOverrideMigration.ts';
@@ -49,6 +49,7 @@ export function Lid() {
   const isPlaybackActive = useEngineStore((state) => state.isPlaybackActive);
   const isPlaybackFinished = useEngineStore((state) => state.isPlaybackFinished);
   const isPlaybackPaused = useEngineStore((state) => state.isPlaybackPaused);
+  const isPlaybackStartPending = useEngineStore((state) => state.isPlaybackStartPending);
   const shiftMode = useEngineStore((state) => state.shiftMode);
   const sheetScrollMode = useEngineStore((state) => state.sheetScrollMode);
   const autoFingering = useEngineStore((state) => state.autoFingering);
@@ -699,6 +700,11 @@ export function Lid() {
       <button
         type="button"
         onClick={() => {
+          if (isPlaybackStartPending) {
+            playbackEngine.cancelPendingStart();
+            return;
+          }
+
           if (playbackRunning) {
             playbackEngine.pause();
             return;
@@ -712,12 +718,29 @@ export function Lid() {
           void playbackEngine.play();
         }}
         disabled={!script}
+        aria-busy={isPlaybackStartPending || undefined}
         aria-label={
-          playbackRunning ? 'Pause playback' : isPlaybackFinished ? 'Replay' : 'Play'
+          isPlaybackStartPending
+            ? 'Preparing sheet music, playback starts when ready. Press to cancel.'
+            : playbackRunning
+              ? 'Pause playback'
+              : isPlaybackFinished
+                ? 'Replay'
+                : 'Play'
+        }
+        title={
+          isPlaybackStartPending
+            ? 'Playback starts as soon as the sheet music finishes rendering. Press to cancel.'
+            : undefined
         }
         className="inline-flex items-center justify-center gap-2 rounded-lg bg-violet-600 px-2.5 py-2 text-sm font-medium text-white transition-colors hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50 sm:px-3.5"
       >
-        {playbackRunning ? (
+        {isPlaybackStartPending ? (
+          <>
+            <LoaderCircle size={15} strokeWidth={2} className="animate-spin" aria-hidden />
+            <span className="hidden sm:inline">Preparing sheet…</span>
+          </>
+        ) : playbackRunning ? (
           <>
             <Pause size={15} strokeWidth={2} aria-hidden />
             <span className="hidden sm:inline">Pause</span>

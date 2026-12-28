@@ -137,7 +137,11 @@ function syncPlaybackTempoFactor(factor: number): void {
 
 function stopPlaybackSession(): void {
   const state = useEngineStore.getState();
-  if (!state.isPlaybackActive && !state.isPlaybackPaused) {
+  if (
+    !state.isPlaybackActive &&
+    !state.isPlaybackPaused &&
+    !state.isPlaybackStartPending
+  ) {
     return;
   }
 
@@ -374,6 +378,15 @@ interface EngineState {
   isPlaybackFinished: boolean;
   /** True when playback is paused mid-session. */
   isPlaybackPaused: boolean;
+  /**
+   * True from loading a new score until SheetMusicDisplay finishes its first
+   * OSMD render and visual index. That work is synchronous and blocks the main
+   * thread for seconds on large scores, which is also where Tone's transport
+   * clock runs, so PlaybackEngine holds the transport start until it clears.
+   */
+  sheetRenderPending: boolean;
+  /** True while Play was pressed and the start is held for sheetRenderPending. */
+  isPlaybackStartPending: boolean;
   playMode: boolean;
   /** Runtime: show two-hand fingering labels on the keyboard during play mode. */
   playModeFingeringsVisible: boolean;
@@ -488,6 +501,8 @@ interface EngineState {
     setPlaybackActive: (active: boolean) => void;
     setPlaybackFinished: (finished: boolean) => void;
     setPlaybackPaused: (paused: boolean) => void;
+    setSheetRenderPending: (pending: boolean) => void;
+    setPlaybackStartPending: (pending: boolean) => void;
     setPlayMode: (enabled: boolean) => void;
     setPlayModeFingeringsVisible: (visible: boolean) => void;
     togglePlayModeFingeringsVisible: () => void;
@@ -572,6 +587,8 @@ export const useEngineStore = create<EngineState>((set) => {
   isPlaybackActive: false,
   isPlaybackFinished: false,
   isPlaybackPaused: false,
+  sheetRenderPending: false,
+  isPlaybackStartPending: false,
   playMode: readStoredPlayMode(),
   playModeFingeringsVisible: false,
   tempoFactor: readStoredTempoFactor(),
@@ -596,10 +613,16 @@ export const useEngineStore = create<EngineState>((set) => {
       if (useEngineStore.getState().fingeringMode === 'program') {
         stopFingeringProgramSession();
       }
+      // Identical XML does not remount the sheet (its effect is keyed on the
+      // string), so only a changed score has a first render to wait for.
+      const previous = useEngineStore.getState();
+      const sheetRenderPending =
+        rawXml !== previous.rawXml || previous.sheetRenderPending;
 
       set({
         script,
         rawXml,
+        sheetRenderPending,
         songTitle: title ?? null,
         scoreId: library?.scoreId ?? null,
         scoreTiming: scoreTiming ?? null,
@@ -626,6 +649,7 @@ export const useEngineStore = create<EngineState>((set) => {
       set({
         script: null,
         rawXml: null,
+        sheetRenderPending: false,
         songTitle: null,
         scoreId: null,
         scoreTiming: null,
@@ -1064,6 +1088,12 @@ export const useEngineStore = create<EngineState>((set) => {
     },
     setPlaybackPaused: (paused) => {
       set({ isPlaybackPaused: paused });
+    },
+    setSheetRenderPending: (pending) => {
+      set({ sheetRenderPending: pending });
+    },
+    setPlaybackStartPending: (pending) => {
+      set({ isPlaybackStartPending: pending });
     },
     setPlayMode: (enabled) => {
       window.localStorage.setItem(

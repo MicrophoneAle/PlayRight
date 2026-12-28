@@ -291,6 +291,36 @@ test.describe('sheet sync (OSMD browser)', () => {
       .toBeGreaterThan(0);
   });
 
+  test('holds a Play pressed during the first render until the sheet is ready', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await e2e(page);
+    // Play in the same task as the load: the earliest a user could press it.
+    // OSMD's first render blocks the main thread Tone's clock runs on, so a
+    // transport started under it plays silence and then a burst of late attacks.
+    const gate = await page.evaluate(async (xml) => {
+      const api = window.__playrightE2E!;
+      api.setPlayMode(true);
+      await api.loadXml(xml, 'early-play');
+      const report = api.recordPlaybackStartGate();
+      await api.startPlayback();
+      const sheet = document.querySelector('[data-testid="sheet-music"]') as HTMLElement | null;
+      return {
+        ...report(),
+        renderedBeforeStart: Boolean(sheet?.dataset.sheetRenderedWidth),
+        active: api.isPlaybackActive(),
+      };
+    }, CONSTANT_MODERATO_XML);
+
+    expect(gate.sheetPendingAtRecordStart).toBe(true);
+    expect(gate.startPendingSeen).toBe(true);
+    expect(gate.activeWhileSheetPending).toBe(false);
+    expect(gate.renderedBeforeStart).toBe(true);
+    expect(gate.active).toBe(true);
+    await e2e(page).then((api) => api.stopPlayback());
+  });
+
   test('defers sheet reflow until playback stops after a mid-play resize', async ({
     page,
   }) => {

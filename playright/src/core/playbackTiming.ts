@@ -160,6 +160,20 @@ export const PLAYBACK_MAX_WINDOW_LAG_QUARTERS = 0.125;
  */
 export const PLAYBACK_CATCHUP_RESYNC_LEAD_QUARTERS = 0.05;
 
+/**
+ * A scheduled attack whose callback runs more than this many seconds after its
+ * own audio time is dropped instead of sounded. A main-thread block (a
+ * synchronous OSMD render, a long GC) freezes Tone's clock, which runs on
+ * main-thread timers. When the clock wakes it replays every elapsed tick at
+ * once, so every attack in the blocked span fires with a past `time` and WebAudio
+ * starts them all immediately: silence, then a burst. The catch-up resync in
+ * extendScheduleWindow cannot see this, because it only checks the next
+ * unscheduled entry and a stall shorter than the buffered window never reaches
+ * it. As with that resync, the music has lost the time, so skipping it is right.
+ * Well above the 0.1s lookAhead and ordinary jank, so only real stalls drop notes.
+ */
+export const PLAYBACK_STALL_DROP_SECONDS = 0.5;
+
 /** Smallest release gap (sixteenth-note feel at 4/4). */
 export const PLAYBACK_ARTICULATION_GAP_MIN_QUARTERS = 0.02;
 

@@ -58,7 +58,10 @@ export function usePracticeKeyboardShortcuts(): void {
             return;
           }
           case 'KeyX': {
-            if (!state.script || !state.isPlaybackActive) {
+            if (
+              !state.script ||
+              (!state.isPlaybackActive && !state.isPlaybackStartPending)
+            ) {
               return;
             }
 

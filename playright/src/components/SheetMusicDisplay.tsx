@@ -574,7 +574,19 @@ export function SheetMusicDisplay({ musicXml }: SheetMusicDisplayProps) {
         visualIndexRef.current = null;
         scrollVisualIndexRef.current = null;
       }
+      releaseHeldPlaybackStart();
     });
+  };
+
+  /**
+   * The first render and its visual index are the synchronous main-thread work
+   * a held Play waits for (see sheetRenderPending). Called once that work is
+   * done, and from every path that ends without it, so Play never waits forever.
+   */
+  const releaseHeldPlaybackStart = () => {
+    if (useEngineStore.getState().sheetRenderPending) {
+      useEngineStore.getState().actions.setSheetRenderPending(false);
+    }
   };
 
   const resolveSheetStepAtPointer = (
@@ -783,7 +795,14 @@ export function SheetMusicDisplay({ musicXml }: SheetMusicDisplayProps) {
     };
 
     const safeRender = (rebuildIndex: boolean) => {
-      if (cancelled || container.clientWidth === 0) {
+      if (cancelled) {
+        return;
+      }
+      if (container.clientWidth === 0) {
+        // Nothing renders yet, so nothing can block a playback start. The
+        // render that follows a real size arrives via the resize observer,
+        // which defers itself while the transport is live.
+        releaseHeldPlaybackStart();
         return;
       }
 
@@ -807,6 +826,7 @@ export function SheetMusicDisplay({ musicXml }: SheetMusicDisplayProps) {
                 attemptRender(rebuildIndex);
               } catch (retryErr) {
                 console.error('[SheetMusicDisplay] OSMD render failed:', retryErr);
+                releaseHeldPlaybackStart();
               }
             })
             .catch((loadErr) => {
@@ -814,11 +834,13 @@ export function SheetMusicDisplay({ musicXml }: SheetMusicDisplayProps) {
                 '[SheetMusicDisplay] OSMD reload without pedals failed:',
                 loadErr,
               );
+              releaseHeldPlaybackStart();
             });
           return;
         }
 
         console.error('[SheetMusicDisplay] OSMD render failed:', err);
+        releaseHeldPlaybackStart();
       }
     };
 
@@ -880,6 +902,7 @@ export function SheetMusicDisplay({ musicXml }: SheetMusicDisplayProps) {
       .catch((err) => {
         if (!cancelled) {
           console.error("[SheetMusicDisplay] OSMD load failed:", err);
+          releaseHeldPlaybackStart();
         }
       });
 
