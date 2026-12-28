@@ -176,6 +176,25 @@ test.describe('sheet sync (OSMD browser)', () => {
     await expect(page.getByText(/Step 1 of/)).toBeVisible();
   });
 
+  test('renders the sheet once per load', async ({ page }) => {
+    const renders = await page.evaluate(async (xml) => {
+      let count = 0;
+      new MutationObserver((records) => {
+        count += records.filter(
+          (record) => record.attributeName === 'data-sheet-rendered-height',
+        ).length;
+      }).observe(document.body, { subtree: true, attributes: true });
+      await window.__playrightE2E!.loadXml(xml, 'fanfare');
+      while (count === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      // A duplicate is queued within a frame or two of the first render.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return count;
+    }, FANFARE_XML);
+    expect(renders).toBe(1);
+  });
+
   test('practice seek highlights notes on the sheet', async ({ page }) => {
     const api = await e2e(page);
     await api.loadXml(FANFARE_XML, 'fanfare');

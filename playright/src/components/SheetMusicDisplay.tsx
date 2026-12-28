@@ -896,7 +896,15 @@ export function SheetMusicDisplay({ musicXml }: SheetMusicDisplayProps) {
         container.dataset.pendingPlaybackResize = 'false';
 
         requestAnimationFrame(() => {
-          requestAnimationFrame(() => safeRender(true));
+          requestAnimationFrame(() => {
+            // The observer's initial callback usually did the first render
+            // already, and a second at the same size is seconds of identical
+            // work on large scores. This one covers the case where it did not
+            // (it defers while the transport is live).
+            if (lastRenderedSizeRef.current === null) {
+              safeRender(true);
+            }
+          });
         });
       })
       .catch((err) => {
